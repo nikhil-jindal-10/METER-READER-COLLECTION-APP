@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.2.0';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -684,6 +684,21 @@ const FORM_SPECS = {
     ],
     warn: (c, v) => c && c.meter && v.smartNo && c.meter.toUpperCase() === v.smartNo.toUpperCase() ? ['यह वही मीटर नंबर है जो सिस्टम में पहले से है।'] : []
   },
+  nonsmart: {
+    title: '🧮 साइट पर नॉन-स्मार्ट, सिस्टम में स्मार्ट', account: { showMeter: true },
+    fields: [
+      { key: 'meterOk', kind: 'chips', label: 'साइट पर मीटर की हालत', col: 'Meter Condition', required: true,
+        options: [['ok', '✅ मीटर ठीक है'], ['damaged', '⚠️ मीटर खराब / जला / टूटा'], ['none', '❌ मीटर नहीं लगा']] },
+      { key: 'meterNo', kind: 'text', label: 'साइट पर लगे (नॉन-स्मार्ट) मीटर का नंबर', col: 'Non-Smart Meter No (site)', placeholder: 'मीटर पर लिखा नंबर',
+        required: true, upper: true, showIf: r => r.meterOk && r.meterOk !== 'none' },
+      { key: 'reading', kind: 'number', label: 'मीटर रीडिंग (kWh)', col: 'Meter Reading (kWh)', required: true, placeholder: 'मीटर पर दिख रही रीडिंग',
+        showIf: r => r.meterOk === 'ok' },
+      { key: 'demand', kind: 'number', label: 'डिमांड / MD (kW)', col: 'Demand MD (kW)', required: true, placeholder: 'मीटर पर दिख रही डिमांड',
+        showIf: r => r.meterOk === 'ok' },
+      { key: 'photos', kind: 'photo', label: 'मीटर की फोटो (वैकल्पिक)', col: 'Meter Photo', max: 1 },
+    ],
+    warn: (c, v) => c && c.meter && v.meterNo && c.meter.toUpperCase() === v.meterNo.toUpperCase() ? ['यह वही मीटर नंबर है जो सिस्टम में दर्ज है।'] : []
+  },
   otherarea: {
     title: '📍 दूसरे क्षेत्र का कनेक्शन', account: { showSdo: true },
     fields: [
@@ -864,6 +879,7 @@ const FORMS = [
   { type: 'tariff', ico: '🏪', name: 'गलत टैरिफ', color: '#B5532B' },
   { type: 'untraceable', ico: '🔍', name: 'उपभोक्ता नहीं मिला', color: '#5D6D7E' },
   { type: 'smart', ico: '📟', name: 'स्मार्ट मीटर लगा, सिस्टम में नहीं', color: '#00897B' },
+  { type: 'nonsmart', ico: '🧮', name: 'साइट पर नॉन-स्मार्ट, सिस्टम में स्मार्ट', color: '#558B2F' },
   { type: 'otherarea', ico: '📍', name: 'दूसरे क्षेत्र का कनेक्शन', color: '#8D6E63' },
   { type: 'pd_active', ico: '⚡', name: 'सिस्टम में PD, साइट पर चालू', color: '#C62828' },
   { type: 'active_pd', ico: '🔌', name: 'सिस्टम में चालू, साइट पर PD', color: '#AD1457' },
