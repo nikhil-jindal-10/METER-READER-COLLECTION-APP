@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '2.0.0';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -182,7 +182,7 @@ async function syncNow(manual) {
     }
   } finally {
     syncing = false; updateNet();
-    if (manual || sent) toast(sent ? `✅ ${sent} एंट्री भेजी गईं` + (failed ? `, ${failed} बाकी` : '') : (failed ? 'भेजने में दिक्कत – बाद में फिर कोशिश होगी' : 'भेजने को कुछ बाकी नहीं'));
+    if (manual || sent) toast(sent ? `✅ ${sent} एंट्री अपलोड हुईं` + (failed ? `, ${failed} बाकी` : '') : (failed ? 'भेजने में दिक्कत – बाद में फिर कोशिश होगी' : 'अपलोड को कुछ बाकी नहीं'));
     if (currentView === 'home') renderHome();
   }
 }
@@ -236,17 +236,18 @@ function question(label, required, ...content) {
 }
 function errLine() { return h('div', { class: 'err-text' }); }
 
-function consumerCard(c, { showTariff } = {}) {
+function consumerCard(c, { showTariff, showMeter } = {}) {
   const rows = [
     ['नाम', c.name], ['पिता/पति', c.father], ['पता', c.address], ['गाँव', c.village],
     ['पुराना मोबाइल', c.oldMobile || '—'], ['उपखंड', c.sdo], ['कनेक्शन', c.status]
   ];
-  if (showTariff) rows.push(['टैरिफ कोड', c.tariff || '—'], ['भार (kW)', c.load || '—'], ['मीटर नं.', c.meter || '—']);
+  if (showTariff) rows.push(['टैरिफ कोड', c.tariff || '—'], ['भार (kW)', c.load || '—']);
+  if (showTariff || showMeter) rows.push(['मीटर नं.', c.meter || '—']);
   return h('div', { class: 'info ok', html: '✅ <b>खाता</b> ' + esc(c.acct) + '<br>' + rows.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v || '—')}`).join('<br>') });
 }
 
 /** Account number field with instant lookup. */
-function accountField({ label = 'खाता संख्या (Account No.)', showTariff = false, onChange } = {}) {
+function accountField({ label = 'खाता संख्या (Account No.)', showTariff = false, showMeter = false, onChange } = {}) {
   const input = h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', placeholder: 'बिल पर लिखी खाता संख्या', maxlength: '10' });
   const out = h('div');
   const err = errLine();
@@ -257,7 +258,7 @@ function accountField({ label = 'खाता संख्या (Account No.)',
     state.acct = v.length >= 5 ? pad10(v) : '';
     state.consumer = state.acct ? lookup(v) : null;
     out.innerHTML = ''; err.textContent = '';
-    if (state.consumer) out.append(consumerCard(state.consumer, { showTariff }));
+    if (state.consumer) out.append(consumerCard(state.consumer, { showTariff, showMeter }));
     else if (v.length >= 5) out.append(h('div', { class: 'info warn' }, '⚠️ यह खाता संख्या सूची में नहीं मिली। नंबर दोबारा जाँचें। फिर भी आगे बढ़ सकते हैं।'));
     onChange && onChange(state);
   }
@@ -388,14 +389,16 @@ async function renderHome() {
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('div', { style: 'flex:1' }, h('div', { class: 'muted' }, 'रीडर'), h('h2', null, auth.name)),
         h('div', { style: 'text-align:right' }, h('div', { class: 'muted' }, 'सूची में'), h('b', null, DATA.count.toLocaleString('en-IN')))),
-      h('div', { class: 'stat' }, h('span', null, 'आज मोबाइल नंबर'), h('b', null, cnt('mobile'))),
-      h('div', { class: 'stat' }, h('span', null, 'आज डुप्लीकेट'), h('b', null, cnt('duplicate'))),
-      h('div', { class: 'stat' }, h('span', null, 'आज गलत टैरिफ'), h('b', null, cnt('tariff'))),
-      h('div', { class: 'stat' }, h('span', null, 'भेजना बाकी'), h('b', { style: pend ? 'color:var(--amber)' : '' }, pend))
+      h('div', { class: 'stat' }, h('span', null, 'आज की कुल एंट्री'), h('b', null, recs.filter(r => r.time.startsWith(today)).length)),
+      h('div', { class: 'stat' }, h('span', null, 'अपलोड बाकी'), h('b', { style: pend ? 'color:var(--amber)' : '' }, pend))
     ),
-    bigBtn('📱', 'मोबाइल नंबर संग्रह', 'उपभोक्ता का मोबाइल नंबर लें', () => renderMobile()),
-    bigBtn('👥', 'डुप्लीकेट उपभोक्ता', 'एक परिसर पर एक से ज़्यादा खाते', () => renderDuplicate(), '#6A4C93'),
-    bigBtn('🏪', 'गलत टैरिफ', 'उपयोग टैरिफ से मेल नहीं खाता (फोटो सहित)', () => renderTariff(), '#B5532B'),
+    h('div', { class: 'tiles' }, FORMS.map(f => {
+      const n = cnt(f.type);
+      const t = h('button', { class: 'tile', style: `background:${f.color}` }, h('span', { class: 'ico' }, f.ico), h('span', null, f.name),
+        n ? h('span', { class: 'badge' }, 'आज ' + n) : null);
+      t.addEventListener('click', f.open);
+      return t;
+    }))
   );
   if (failed.length) $app.append(h('div', { class: 'info err' }, `❗ ${failed.length} एंट्री सर्वर ने नहीं ली: ` + esc(failed[0].error || '')));
   const syncBtn = h('button', { class: 'btn green' }, `⬆️ अभी अपलोड करें (${pend})`);
@@ -442,18 +445,20 @@ function openPhoto(src) {
 }
 async function renderMyEntries() {
   currentView = 'list'; setTitle('मेरी एंट्री', true);
-  const recs = (await recAll()).sort((a, b) => b.time.localeCompare(a.time)).slice(0, 100);
-  const names = { mobile: '📱 मोबाइल', duplicate: '👥 डुप्लीकेट', tariff: '🏪 टैरिफ' };
-  const st = { sent: ['sent', 'भेजा गया'], pending: ['pending', 'बाकी'], failed: ['failed', 'त्रुटि'] };
+  const recs = (await recAll()).sort((a, b) => b.time.localeCompare(a.time)).slice(0, 150);
+  const st = { sent: ['sent', 'अपलोड हुआ'], pending: ['pending', 'बाकी'], failed: ['failed', 'त्रुटि'] };
   $app.innerHTML = '';
   if (!recs.length) $app.append(h('div', { class: 'card muted' }, 'अभी कोई एंट्री नहीं।'));
   recs.forEach(r => {
     const s = st[r.status] || st.pending;
-    let detail = r.type === 'mobile' ? (r.mobile || r.statusLabel || '') : r.type === 'duplicate' ? (r.accounts || []).map(a => a.acct).join(', ') : (r.actualUseLabel || '');
+    const f = FORMS.find(x => x.type === r.type) || { ico: '', name: r.type };
+    const detail = r.summary || r.mobile || r.result || r.actualUseLabel || '';
+    const pics = (r.photos || []).map(p => typeof p === 'string' ? p : p.data);
     $app.append(h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('b', { style: 'flex:1' }, names[r.type] + ' · ' + (r.acct || (r.accounts && r.accounts[0] && r.accounts[0].acct) || '')), h('span', { class: 'pill ' + s[0] }, s[1])),
-      h('div', { class: 'muted' }, r.time + ' · ' + detail + (r.error ? ' · ' + r.error : '')),
-      r.photos && r.photos.length ? h('div', { class: 'photos' }, r.photos.map(src => {
+      h('div', { class: 'row' }, h('b', { style: 'flex:1' }, f.ico + ' ' + f.name), h('span', { class: 'pill ' + s[0] }, s[1])),
+      h('div', null, r.acct ? 'खाता ' + r.acct : ''),
+      h('div', { class: 'muted' }, r.time + (detail ? ' · ' + detail : '') + (r.error ? ' · ' + r.error : '')),
+      pics.length ? h('div', { class: 'photos' }, pics.map(src => {
         const im = h('img', { src }); im.addEventListener('click', () => openPhoto(src));
         return h('div', { class: 'ph' }, im);
       })) : null));
@@ -546,6 +551,13 @@ async function renderMobile() {
       remarks: remarks.value.trim(), gps: GPS.best
     };
     rec.result = rec.statusLabel;
+    rec.summary = rec.mobile || rec.result;
+    rec.cols = {
+      'Account No': rec.acct, 'Name (master)': c ? c.name : '', 'Father/Husband (master)': c ? c.father : '',
+      'Village (master)': c ? c.village : '', 'SDO (master)': c ? c.sdo : '', 'Old Mobile (master)': c ? c.oldMobile : '',
+      'Details Correct?': rec.detailsOk, 'Name (if not in list)': rec.newName, 'Result': rec.result,
+      'New Mobile': rec.mobile, 'Whose Number': rec.owner, 'Remarks': rec.remarks
+    };
     await recPut(rec);
     toast('✅ सेव हुआ – अगला उपभोक्ता');
     syncNow(); updateNet();
@@ -615,6 +627,14 @@ function renderDuplicate() {
       inUse: inUse.value === 'all' ? 'सभी चालू' : inUse.value === 'unknown' ? 'पता नहीं' : (inUse.value || ''),
       remarks: remarks.value.trim(), gps: GPS.best
     };
+    rec.acct = rec.accounts[0].acct;
+    rec.summary = rec.accounts.map(x => x.acct).join(', ');
+    rec.cols = {};
+    [0, 1, 2].forEach(i => {
+      const x = rec.accounts[i] || { acct: '', consumer: {} };
+      rec.cols['Account ' + (i + 1)] = x.acct; rec.cols['Name ' + (i + 1)] = x.consumer.name || ''; rec.cols['SDO ' + (i + 1)] = x.consumer.sdo || '';
+    });
+    Object.assign(rec.cols, { 'Reason': rec.reason, 'Account In Use': rec.inUse, 'Remarks': rec.remarks });
     await recPut(rec);
     toast('✅ सेव हुआ');
     syncNow(); updateNet();
@@ -630,62 +650,209 @@ function renderDuplicate() {
   setTimeout(() => fields[0].focus(), 50);
 }
 
-/* ---------- Form 3: Wrong tariff ---------- */
+/* ---------- Generic form engine (tariff + all newer forms) ---------- */
 const USE_OPTS = [['domestic', '🏠 घरेलू'], ['commercial', '🏪 व्यावसायिक (दुकान/ऑफिस)'], ['industrial', '🏭 औद्योगिक (चक्की/वर्कशॉप)'],
   ['agri', '🌾 कृषि / नलकूप'], ['private_school', '🎒 निजी स्कूल'], ['institution', '🏫 सरकारी / संस्था'], ['other', 'अन्य']];
+const isPD = c => /(^|\s)(PD|FPD|APD)\b/i.test(c.status || '');
 
-function renderTariff() {
-  currentView = 'tariff'; setTitle('🏪 गलत टैरिफ', true); $app.innerHTML = '';
+/*  Field kinds: chips | text | number | date | mobile | textarea | photo
+ *  col = column name in the Google Sheet.  */
+const FORM_SPECS = {
+  tariff: {
+    title: '🏪 गलत टैरिफ', account: { showTariff: true },
+    fields: [
+      { key: 'use', kind: 'chips', label: 'परिसर में वास्तविक उपयोग', col: 'Actual Use', options: USE_OPTS, required: true },
+      { key: 'activity', kind: 'text', label: 'क्या गतिविधि दिखी?', col: 'Activity Seen', placeholder: 'जैसे: किराना दुकान, आटा चक्की, ढाबा', required: true },
+      { key: 'photos', kind: 'photo', label: 'परिसर की फोटो (1–3)', col: 'Photo', max: 3, required: true },
+    ]
+  },
+  untraceable: {
+    title: '🔍 उपभोक्ता नहीं मिला', account: {},
+    fields: [
+      { key: 'reason', kind: 'chips', label: 'कारण', col: 'Reason', required: true, options: [
+        ['addr', 'पता नहीं मिला'], ['demolished', 'मकान ध्वस्त / खाली प्लॉट'], ['unknown', 'कोई उपभोक्ता को नहीं जानता'],
+        ['locked', 'परिसर लंबे समय से बंद'], ['wrong_village', 'गाँव/क्षेत्र गलत दर्ज'], ['other', 'अन्य']] },
+      { key: 'info', kind: 'text', label: 'पड़ोसी/गाँव वालों से मिली जानकारी', col: 'Local Information', placeholder: 'जैसे: परिवार दिल्ली चला गया' },
+      { key: 'photos', kind: 'photo', label: 'फोटो (वैकल्पिक)', col: 'Photo', max: 1 },
+    ]
+  },
+  smart: {
+    title: '📟 स्मार्ट मीटर लगा, सिस्टम में नहीं', account: { showMeter: true },
+    fields: [
+      { key: 'smartNo', kind: 'text', label: 'साइट पर लगे स्मार्ट मीटर का नंबर', col: 'Smart Meter No (site)', placeholder: 'मीटर पर लिखा नंबर', required: true, upper: true },
+      { key: 'photos', kind: 'photo', label: 'मीटर की फोटो (वैकल्पिक)', col: 'Meter Photo', max: 1 },
+    ],
+    warn: (c, v) => c && c.meter && v.smartNo && c.meter.toUpperCase() === v.smartNo.toUpperCase() ? ['यह वही मीटर नंबर है जो सिस्टम में पहले से है।'] : []
+  },
+  otherarea: {
+    title: '📍 दूसरे क्षेत्र का कनेक्शन', account: { showSdo: true },
+    fields: [
+      { key: 'actual', kind: 'text', label: 'कनेक्शन असल में कहाँ है? (गाँव/मोहल्ला)', col: 'Actual Location', required: true },
+      { key: 'belongs', kind: 'text', label: 'किस उपखंड/फीडर/क्षेत्र में होना चाहिए?', col: 'Should Belong To', placeholder: 'पता हो तो लिखें' },
+    ]
+  },
+  pd_active: {
+    title: '⚡ सिस्टम में PD, साइट पर चालू', account: { showMeter: true },
+    fields: [
+      { key: 'meterState', kind: 'chips', label: 'साइट पर स्थिति', col: 'Site Condition', required: true, options: [
+        ['meter', 'मीटर लगा है, बिजली चालू'], ['direct', 'बिना मीटर सीधा कनेक्शन'], ['other', 'अन्य']] },
+      { key: 'meterNo', kind: 'text', label: 'साइट पर मीटर नंबर', col: 'Meter No (site)', placeholder: 'अगर मीटर लगा है', upper: true },
+      { key: 'use', kind: 'chips', label: 'उपयोग', col: 'Use', options: USE_OPTS },
+      { key: 'photos', kind: 'photo', label: 'फोटो (वैकल्पिक, 1–2)', col: 'Photo', max: 2 },
+    ],
+    warn: c => c && !isPD(c) ? [`सिस्टम में इस कनेक्शन की स्थिति "${c.status}" है, PD नहीं। खाता संख्या जाँच लें।`] : []
+  },
+  active_pd: {
+    title: '🔌 सिस्टम में चालू, साइट पर PD', account: { showMeter: true },
+    fields: [
+      { key: 'site', kind: 'chips', label: 'साइट पर स्थिति', col: 'Site Condition', required: true, options: [
+        ['meter_removed', 'मीटर हटाया जा चुका'], ['cut', 'कनेक्शन कटा (लाइन नहीं)'], ['vacant', 'घर खाली / बंद'],
+        ['demolished', 'परिसर ध्वस्त'], ['other', 'अन्य']] },
+      { key: 'since', kind: 'text', label: 'कब से? (लगभग)', col: 'Since When', placeholder: 'जैसे: 2 साल से' },
+      { key: 'photos', kind: 'photo', label: 'फोटो (वैकल्पिक, 1–2)', col: 'Photo', max: 2 },
+    ],
+    warn: c => c && isPD(c) ? [`सिस्टम में यह कनेक्शन पहले से "${c.status}" है।`] : []
+  },
+  bcd: {
+    title: '📝 BCD – लेजराइज़ नहीं', account: null,
+    intro: 'कनेक्शन दिया गया है पर बिलिंग सिस्टम में खाता नहीं बना।',
+    fields: [
+      { key: 'name', kind: 'text', label: 'उपभोक्ता का नाम', col: 'Consumer Name', required: true },
+      { key: 'father', kind: 'text', label: 'पिता/पति का नाम', col: 'Father/Husband' },
+      { key: 'address', kind: 'text', label: 'पता / गाँव', col: 'Address / Village', required: true },
+      { key: 'mobile', kind: 'mobile', label: 'मोबाइल नंबर', col: 'Mobile' },
+      { key: 'regNo', kind: 'text', label: 'रसीद / आवेदन नंबर', col: 'Receipt / Application No', upper: true },
+      { key: 'connDate', kind: 'date', label: 'कनेक्शन की तारीख', col: 'Connection Date' },
+      { key: 'meterNo', kind: 'text', label: 'मीटर नंबर', col: 'Meter No (site)', upper: true },
+      { key: 'load', kind: 'number', label: 'भार (kW)', col: 'Load kW' },
+      { key: 'use', kind: 'chips', label: 'उपयोग', col: 'Use', options: USE_OPTS },
+      { key: 'photos', kind: 'photo', label: 'परिसर की फोटो (1–3)', col: 'Premises Photo', max: 3, required: true },
+      { key: 'receipt', kind: 'photo', label: 'कनेक्शन रसीद की फोटो (वैकल्पिक)', col: 'Receipt Photo', max: 1 },
+      { key: 'meterPhoto', kind: 'photo', label: 'मीटर नंबर की फोटो (वैकल्पिक)', col: 'Meter Photo', max: 1 },
+    ]
+  }
+};
+
+function renderForm(type) {
+  const spec = FORM_SPECS[type];
+  currentView = type; setTitle(spec.title, true); $app.innerHTML = '';
   const gpsEl = h('div', { class: 'gps' });
-  const notFoundName = h('input', { type: 'text', placeholder: 'उपभोक्ता का नाम' });
-  const nameBlock = question('उपभोक्ता का नाम लिखें', true, notFoundName);
-  nameBlock.classList.add('hidden');
-  const acc = accountField({ showTariff: true, onChange: st => nameBlock.classList.toggle('hidden', !(st.acct && !st.consumer)) });
-  const use = chips(USE_OPTS);
-  const activity = h('input', { type: 'text', placeholder: 'जैसे: किराना दुकान, आटा चक्की, ढाबा' });
-  const photos = photoPicker(3);
+  const card = h('div', { class: 'card' });
+  if (spec.intro) card.append(h('p', { class: 'muted', style: 'margin:0' }, spec.intro));
+
+  let acc = null, notFoundName = null;
+  if (spec.account) {
+    notFoundName = h('input', { type: 'text', placeholder: 'उपभोक्ता का नाम' });
+    const nameBlock = question('उपभोक्ता का नाम लिखें', true, notFoundName);
+    nameBlock.classList.add('hidden');
+    const warnBox = h('div');
+    acc = accountField(Object.assign({}, spec.account, {
+      onChange: st => {
+        nameBlock.classList.toggle('hidden', !(st.acct && !st.consumer));
+        warnBox.innerHTML = '';
+        if (spec.warn && st.consumer) spec.warn(st.consumer, {}).forEach(w => warnBox.append(h('div', { class: 'info warn' }, '⚠️ ' + w)));
+      }
+    }));
+    card.append(acc.el, warnBox, nameBlock);
+  }
+
+  const ctl = {};
+  spec.fields.forEach(f => {
+    let el, get;
+    if (f.kind === 'chips') { const c = chips(f.options); el = c.el; get = () => c.value ? f.options.find(o => o[0] === c.value)[1].replace(/^[^\sऀ-ॿ\w]+\s/u, '') : ''; }
+    else if (f.kind === 'photo') { const pp = photoPicker(f.max || 1); el = pp.el; get = () => pp.photos; }
+    else if (f.kind === 'textarea') { el = h('textarea', { placeholder: f.placeholder || '' }); get = () => el.value.trim(); }
+    else {
+      const attrs = { type: 'text', placeholder: f.placeholder || '' };
+      if (f.kind === 'number') Object.assign(attrs, { type: 'number', inputmode: 'decimal', step: '0.1', min: '0' });
+      if (f.kind === 'date') attrs.type = 'date';
+      if (f.kind === 'mobile') Object.assign(attrs, { type: 'tel', inputmode: 'numeric', maxlength: '10', placeholder: '10 अंकों का मोबाइल (वैकल्पिक)' });
+      el = h('input', attrs);
+      if (f.kind === 'mobile') el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, ''); });
+      get = () => f.upper ? el.value.trim().toUpperCase() : el.value.trim();
+    }
+    ctl[f.key] = { f, get };
+    card.append(question(f.label, !!f.required, el));
+  });
   const remarks = h('textarea', { placeholder: 'कोई और जानकारी (वैकल्पिक)' });
+  card.append(question('टिप्पणी', false, remarks), gpsEl);
 
   const save = h('button', { class: 'btn green' }, '💾 सेव करें और अगला');
   save.addEventListener('click', async () => {
-    const st = acc.state; let bad = false; acc.err.textContent = '';
-    if (!st.acct) { acc.err.textContent = 'खाता संख्या (5–10 अंक) डालें'; bad = true; }
-    if (st.acct && !st.consumer && !notFoundName.value.trim()) { toast('उपभोक्ता का नाम लिखें'); bad = true; }
-    if (!use.value) { toast('वास्तविक उपयोग चुनें'); bad = true; }
-    if (!activity.value.trim()) { toast('क्या गतिविधि दिखी – लिखें'); bad = true; }
-    if (!photos.photos.length) { toast('कम से कम 1 फोटो लें'); bad = true; }
-    if (bad) return;
-    const c = st.consumer;
-    const label = USE_OPTS.find(o => o[0] === use.value)[1].replace(/^\S+\s/, '');
-    const tw = [];
-    if (!GPS.best) tw.push('GPS अभी नहीं मिला – बिना लोकेशन के सेव होगा।');
-    if (!c) tw.push('यह खाता सूची में नहीं है – खाता संख्या फिर से देख लें।');
-    if (!await confirmBox('क्या यह जानकारी सही है?', [
-      ['खाता', st.acct], ['नाम', c ? c.name : notFoundName.value.trim()], ['टैरिफ कोड', c && c.tariff],
-      ['वास्तविक उपयोग', label], ['गतिविधि', activity.value.trim()], ['फोटो', photos.photos.length + ''],
-      ['टिप्पणी', remarks.value.trim()]], tw)) return;
+    const v = {}; Object.keys(ctl).forEach(k => { v[k] = ctl[k].get(); });
+    const st = acc ? acc.state : null; const c = st && st.consumer;
+    if (acc) {
+      acc.err.textContent = '';
+      if (!st.acct) { acc.err.textContent = 'खाता संख्या (5–10 अंक) डालें'; acc.input.scrollIntoView({ block: 'center' }); return; }
+      if (!c && !notFoundName.value.trim()) return toast('उपभोक्ता का नाम लिखें');
+    }
+    for (const k of Object.keys(ctl)) {
+      const f = ctl[k].f, val = v[k];
+      const empty = f.kind === 'photo' ? !val.length : !val;
+      if (f.required && empty) return toast(f.kind === 'photo' ? `${f.label}: कम से कम 1 फोटो लें` : `"${f.label}" भरें / चुनें`);
+      if (f.kind === 'mobile' && val && !validMobile(val)) return toast('सही 10 अंकों का मोबाइल नंबर डालें');
+    }
+    // summary + warnings
+    const rows = [];
+    if (acc) rows.push(['खाता', st.acct], ['नाम', c ? c.name : notFoundName.value.trim()]);
+    if (acc && c && spec.account.showTariff) rows.push(['टैरिफ कोड', c.tariff]);
+    if (acc && c && spec.account.showMeter) rows.push(['मीटर (सिस्टम)', c.meter], ['स्थिति (सिस्टम)', c.status]);
+    if (acc && c && spec.account.showSdo) rows.push(['उपखंड (सिस्टम)', c.sdo]);
+    spec.fields.forEach(f => {
+      const val = v[f.key];
+      rows.push([f.label.replace(/\s*\(.*?\)\s*$/, ''), f.kind === 'photo' ? (val.length ? val.length + ' फोटो' : '') : val]);
+    });
+    rows.push(['टिप्पणी', remarks.value.trim()]);
+    const warns = (spec.warn ? spec.warn(c, v) : []).slice();
+    if (!GPS.best) warns.push('GPS अभी नहीं मिला – बिना लोकेशन के सेव होगा।');
+    if (acc && !c) warns.push('यह खाता सूची में नहीं है – खाता संख्या फिर से देख लें।');
+    if (!await confirmBox('क्या यह जानकारी सही है?', rows, warns)) return;
+
+    const cols = {};
+    if (acc) Object.assign(cols, {
+      'Account No': st.acct, 'Name (master)': c ? c.name : '', 'Father/Husband (master)': c ? c.father : '',
+      'Village (master)': c ? c.village : '', 'SDO (master)': c ? c.sdo : '', 'Connection Status (master)': c ? c.status : '',
+      'Meter No (master)': c ? c.meter : '', 'Tariff Code (master)': c ? c.tariff : '', 'Load kW (master)': c ? c.load : '',
+      'Name (if not in list)': c ? '' : notFoundName.value.trim()
+    });
+    const photos = [];
+    spec.fields.forEach(f => {
+      if (f.kind === 'photo') {
+        v[f.key].forEach((data, i) => photos.push({ col: (f.max || 1) > 1 ? `${f.col} ${i + 1}` : f.col, data }));
+        for (let i = 0; i < (f.max || 1); i++) cols[(f.max || 1) > 1 ? `${f.col} ${i + 1}` : f.col] = '';
+      } else cols[f.col] = v[f.key];
+    });
+    cols['Remarks'] = remarks.value.trim();
+    const firstText = spec.fields.find(f => f.kind !== 'photo' && v[f.key]);
     const rec = {
-      id: uid(), type: 'tariff', time: nowStr(), status: 'pending', acct: st.acct,
-      consumer: c ? { name: c.name, village: c.village, sdo: c.sdo, tariff: c.tariff, load: c.load } : null,
-      newName: c ? '' : notFoundName.value.trim(),
-      actualUse: label, actualUseLabel: label, activity: activity.value.trim(),
-      photos: photos.photos.slice(), remarks: remarks.value.trim(), gps: GPS.best
+      id: uid(), type, time: nowStr(), status: 'pending', acct: acc ? st.acct : '',
+      summary: acc ? (firstText ? v[firstText.key] : '') : [v.name, v.address].filter(Boolean).join(' · '),
+      cols, photos, gps: GPS.best
     };
     await recPut(rec);
     toast('✅ सेव हुआ');
     syncNow(); updateNet();
-    renderTariff();
+    renderForm(type);
   });
 
-  $app.append(h('div', { class: 'card' }, acc.el, nameBlock,
-    question('परिसर में वास्तविक उपयोग', true, use.el),
-    question('क्या गतिविधि दिखी?', true, activity),
-    question('परिसर की फोटो (1–3)', true, photos.el),
-    question('टिप्पणी', false, remarks), gpsEl),
-    h('div', { class: 'bar' }, save));
+  $app.append(card, h('div', { class: 'bar' }, save));
   gpsStart(gpsEl);
-  setTimeout(() => acc.focus(), 50);
+  setTimeout(() => { if (acc) acc.focus(); }, 50);
 }
+
+/* ---------- Home tiles ---------- */
+const FORMS = [
+  { type: 'mobile', ico: '📱', name: 'मोबाइल नंबर संग्रह', color: '#2E75B6', open: () => renderMobile() },
+  { type: 'duplicate', ico: '👥', name: 'डुप्लीकेट उपभोक्ता', color: '#6A4C93', open: () => renderDuplicate() },
+  { type: 'tariff', ico: '🏪', name: 'गलत टैरिफ', color: '#B5532B' },
+  { type: 'untraceable', ico: '🔍', name: 'उपभोक्ता नहीं मिला', color: '#5D6D7E' },
+  { type: 'smart', ico: '📟', name: 'स्मार्ट मीटर लगा, सिस्टम में नहीं', color: '#00897B' },
+  { type: 'otherarea', ico: '📍', name: 'दूसरे क्षेत्र का कनेक्शन', color: '#8D6E63' },
+  { type: 'pd_active', ico: '⚡', name: 'सिस्टम में PD, साइट पर चालू', color: '#C62828' },
+  { type: 'active_pd', ico: '🔌', name: 'सिस्टम में चालू, साइट पर PD', color: '#AD1457' },
+  { type: 'bcd', ico: '📝', name: 'BCD – लेजराइज़ नहीं', color: '#283593' },
+];
+FORMS.forEach(f => { if (!f.open) f.open = () => renderForm(f.type); });
 
 /* ====================== start ====================== */
 async function start() {
