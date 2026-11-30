@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.1';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -696,7 +696,13 @@ const FORM_SPECS = {
     fields: [
       { key: 'meterState', kind: 'chips', label: 'साइट पर स्थिति', col: 'Site Condition', required: true, options: [
         ['meter', 'मीटर लगा है, बिजली चालू'], ['direct', 'बिना मीटर सीधा कनेक्शन'], ['other', 'अन्य']] },
-      { key: 'meterNo', kind: 'text', label: 'साइट पर मीटर नंबर', col: 'Meter No (site)', placeholder: 'अगर मीटर लगा है', upper: true },
+      { key: 'meterOk', kind: 'chips', label: 'मीटर की हालत', col: 'Meter Condition', required: true,
+        showIf: r => r.meterState === 'meter', options: [['ok', '✅ मीटर ठीक है'], ['damaged', '⚠️ मीटर खराब / जला / टूटा']] },
+      { key: 'meterNo', kind: 'text', label: 'साइट पर मीटर नंबर', col: 'Meter No (site)', upper: true, showIf: r => r.meterState === 'meter' },
+      { key: 'reading', kind: 'number', label: 'मीटर रीडिंग (kWh)', col: 'Meter Reading (kWh)', required: true, placeholder: 'मीटर पर दिख रही रीडिंग',
+        showIf: r => r.meterState === 'meter' && r.meterOk === 'ok' },
+      { key: 'demand', kind: 'number', label: 'डिमांड / MD (kW)', col: 'Demand MD (kW)', required: true, placeholder: 'मीटर पर दिख रही डिमांड',
+        showIf: r => r.meterState === 'meter' && r.meterOk === 'ok' },
       { key: 'use', kind: 'chips', label: 'उपयोग', col: 'Use', options: USE_OPTS },
       { key: 'photos', kind: 'photo', label: 'फोटो (वैकल्पिक, 1–2)', col: 'Photo', max: 2 },
     ],
@@ -757,29 +763,39 @@ function renderForm(type) {
   }
 
   const ctl = {};
+  const raw = () => { const r = {}; Object.keys(ctl).forEach(k => { r[k] = ctl[k].raw(); }); return r; };
+  const visible = f => !f.showIf || f.showIf(raw());
+  const refresh = () => spec.fields.forEach(f => { if (ctl[f.key]) ctl[f.key].wrap.classList.toggle('hidden', !visible(f)); });
   spec.fields.forEach(f => {
-    let el, get;
-    if (f.kind === 'chips') { const c = chips(f.options); el = c.el; get = () => c.value ? f.options.find(o => o[0] === c.value)[1].replace(/^[^\sऀ-ॿ\w]+\s/u, '') : ''; }
+    let el, get, rawGet;
+    if (f.kind === 'chips') {
+      const c = chips(f.options, { onChange: () => refresh() }); el = c.el; rawGet = () => c.value;
+      get = () => c.value ? f.options.find(o => o[0] === c.value)[1].replace(/^[^\sऀ-ॿ\w]+\s/u, '') : '';
+    }
     else if (f.kind === 'photo') { const pp = photoPicker(f.max || 1); el = pp.el; get = () => pp.photos; }
     else if (f.kind === 'textarea') { el = h('textarea', { placeholder: f.placeholder || '' }); get = () => el.value.trim(); }
     else {
       const attrs = { type: 'text', placeholder: f.placeholder || '' };
-      if (f.kind === 'number') Object.assign(attrs, { type: 'number', inputmode: 'decimal', step: '0.1', min: '0' });
+      if (f.kind === 'number') Object.assign(attrs, { type: 'number', inputmode: 'decimal', step: 'any', min: '0' });
       if (f.kind === 'date') attrs.type = 'date';
       if (f.kind === 'mobile') Object.assign(attrs, { type: 'tel', inputmode: 'numeric', maxlength: '10', placeholder: '10 अंकों का मोबाइल (वैकल्पिक)' });
       el = h('input', attrs);
       if (f.kind === 'mobile') el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, ''); });
       get = () => f.upper ? el.value.trim().toUpperCase() : el.value.trim();
     }
-    ctl[f.key] = { f, get };
-    card.append(question(f.label, !!f.required, el));
+    const wrap = question(f.label, !!f.required, el);
+    ctl[f.key] = { f, get, raw: rawGet || get, wrap };
+    card.append(wrap);
   });
+  refresh();
   const remarks = h('textarea', { placeholder: 'कोई और जानकारी (वैकल्पिक)' });
   card.append(question('टिप्पणी', false, remarks), gpsEl);
 
   const save = h('button', { class: 'btn green' }, '💾 सेव करें और अगला');
   save.addEventListener('click', async () => {
-    const v = {}; Object.keys(ctl).forEach(k => { v[k] = ctl[k].get(); });
+    const v = {}; Object.keys(ctl).forEach(k => {
+      const f = ctl[k].f; v[k] = visible(f) ? ctl[k].get() : (f.kind === 'photo' ? [] : '');
+    });
     const st = acc ? acc.state : null; const c = st && st.consumer;
     if (acc) {
       acc.err.textContent = '';
@@ -788,6 +804,7 @@ function renderForm(type) {
     }
     for (const k of Object.keys(ctl)) {
       const f = ctl[k].f, val = v[k];
+      if (!visible(f)) continue;
       const empty = f.kind === 'photo' ? !val.length : !val;
       if (f.required && empty) return toast(f.kind === 'photo' ? `${f.label}: कम से कम 1 फोटो लें` : `"${f.label}" भरें / चुनें`);
       if (f.kind === 'mobile' && val && !validMobile(val)) return toast('सही 10 अंकों का मोबाइल नंबर डालें');
@@ -798,7 +815,7 @@ function renderForm(type) {
     if (acc && c && spec.account.showTariff) rows.push(['टैरिफ कोड', c.tariff]);
     if (acc && c && spec.account.showMeter) rows.push(['मीटर (सिस्टम)', c.meter], ['स्थिति (सिस्टम)', c.status]);
     if (acc && c && spec.account.showSdo) rows.push(['उपखंड (सिस्टम)', c.sdo]);
-    spec.fields.forEach(f => {
+    spec.fields.filter(visible).forEach(f => {
       const val = v[f.key];
       rows.push([f.label.replace(/\s*\(.*?\)\s*$/, ''), f.kind === 'photo' ? (val.length ? val.length + ' फोटो' : '') : val]);
     });
