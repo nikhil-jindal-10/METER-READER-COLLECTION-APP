@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -677,7 +677,7 @@ const FORM_SPECS = {
     ]
   },
   smart: {
-    title: '📟 स्मार्ट मीटर लगा, सिस्टम में नहीं', account: { showMeter: true },
+    title: '📟 साइट पर स्मार्ट मीटर लगा, सिस्टम में नॉन-स्मार्ट फीड', account: { showMeter: true },
     fields: [
       { key: 'smartNo', kind: 'text', label: 'साइट पर लगे स्मार्ट मीटर का नंबर', col: 'Smart Meter No (site)', placeholder: 'मीटर पर लिखा नंबर', required: true, upper: true },
       { key: 'photos', kind: 'photo', label: 'मीटर की फोटो (वैकल्पिक)', col: 'Meter Photo', max: 1 },
@@ -878,7 +878,7 @@ const FORMS = [
   { type: 'duplicate', ico: '👥', name: 'डुप्लीकेट उपभोक्ता', color: '#6A4C93', open: () => renderDuplicate() },
   { type: 'tariff', ico: '🏪', name: 'गलत टैरिफ', color: '#B5532B' },
   { type: 'untraceable', ico: '🔍', name: 'उपभोक्ता नहीं मिला', color: '#5D6D7E' },
-  { type: 'smart', ico: '📟', name: 'स्मार्ट मीटर लगा, सिस्टम में नहीं', color: '#00897B' },
+  { type: 'smart', ico: '📟', name: 'साइट पर स्मार्ट मीटर लगा, सिस्टम में नॉन-स्मार्ट फीड', color: '#00897B' },
   { type: 'nonsmart', ico: '🧮', name: 'साइट पर नॉन-स्मार्ट, सिस्टम में स्मार्ट', color: '#558B2F' },
   { type: 'otherarea', ico: '📍', name: 'दूसरे क्षेत्र का कनेक्शन', color: '#8D6E63' },
   { type: 'pd_active', ico: '⚡', name: 'सिस्टम में PD, साइट पर चालू', color: '#C62828' },
