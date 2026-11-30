@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.4.0';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -392,6 +392,7 @@ async function renderHome() {
       h('div', { class: 'stat' }, h('span', null, 'आज की कुल एंट्री'), h('b', null, recs.filter(r => r.time.startsWith(today)).length)),
       h('div', { class: 'stat' }, h('span', null, 'अपलोड बाकी'), h('b', { style: pend ? 'color:var(--amber)' : '' }, pend))
     ),
+    bigBtn('📊', 'मीटर रीडर प्रगति', 'बिल बनाम मोबाइल नंबर – सभी रीडर', () => renderProgress(), '#0B3D2E'),
     h('div', { class: 'tiles' }, FORMS.map(f => {
       const n = cnt(f.type);
       const t = h('button', { class: 'tile', style: `background:${f.color}` }, h('span', { class: 'ico' }, f.ico), h('span', null, f.name),
@@ -887,6 +888,68 @@ const FORMS = [
 ];
 FORMS.forEach(f => { if (!f.open) f.open = () => renderForm(f.type); });
 
+/* ---------- Supervisor: progress ---------- */
+async function renderProgress() {
+  currentView = 'progress'; gpsStop(); setTitle('📊 मीटर रीडर प्रगति', true);
+  $app.innerHTML = '';
+  const wait = h('div', { class: 'card muted' }, 'सर्वर से प्रगति ला रहे हैं…');
+  $app.append(wait);
+  if (!navigator.onLine) { wait.textContent = 'प्रगति देखने के लिए इंटरनेट चाहिए।'; return; }
+  let d;
+  try { d = await api({ action: 'progress', pin: getAuth().pin }, 120000); }
+  catch (e) { wait.textContent = 'सर्वर से संपर्क नहीं हो सका – फिर कोशिश करें।'; return; }
+  if (currentView !== 'progress') return;
+  if (!d.ok) { wait.textContent = '❌ ' + (d.error || 'त्रुटि'); return; }
+  $app.innerHTML = '';
+  const pct = (a, b) => b ? Math.round(a * 100 / b) : 0;
+  const fname = t => { const f = FORMS.find(x => x.type === t); return f ? f.ico + ' ' + f.name : t; };
+
+  // billed report status
+  const b = d.billed;
+  const bCard = h('div', { class: 'card' }, h('h2', null, '🧾 बिल्ड रिपोर्ट'));
+  if (!b.loaded) bCard.append(h('div', { class: 'info warn' }, 'बिल्ड रिपोर्ट अभी नहीं डाली गई (या खाता संख्या वाला कॉलम नहीं मिला)। Google Sheet के "BilledReport" टैब में रिपोर्ट इम्पोर्ट करें।'));
+  else {
+    bCard.append(h('div', { class: 'stat' }, h('span', null, 'रिपोर्ट में खाते'), h('b', null, b.rows.toLocaleString('en-IN'))),
+      h('div', { class: 'stat' }, h('span', null, 'खाता कॉलम / रीडर कॉलम'), h('b', null, (b.accountCol || '—') + ' / ' + (b.readerCol || '—'))));
+    if (!b.readerCol) bCard.append(h('div', { class: 'info warn' }, 'रिपोर्ट में रीडर वाला कॉलम नहीं मिला। Config टैब में BILLED_READER_COL भरें।'));
+    if (b.unmatched) bCard.append(h('div', { class: 'info warn' }, `${b.unmatched} बिल किसी रीडर से नहीं जुड़े। Readers टैब के "Billing ID" कॉलम में ये ID डालें: ` + b.unmatchedIds.join(', ')));
+  }
+  // overall
+  const ft = d.formTotals || {};
+  const overall = h('div', { class: 'card' }, h('h2', null, 'कुल'),
+    h('div', { class: 'stat' }, h('span', null, 'मोबाइल फॉर्म में दर्ज खाते'), h('b', null, d.totals.mobileAccounts.toLocaleString('en-IN'))),
+    h('div', { class: 'stat' }, h('span', null, 'जिनका मोबाइल नंबर मिला'), h('b', null, d.totals.collectedAccounts.toLocaleString('en-IN'))),
+    FORMS.filter(f => ft[f.type] && ft[f.type].total).map(f => h('div', { class: 'stat' }, h('span', null, f.ico + ' ' + f.name),
+      h('b', null, `${ft[f.type].total} (आज ${ft[f.type].today})`))));
+  $app.append(h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'अपडेट: ' + d.generatedAt), bCard, overall);
+
+  // per reader
+  $app.append(h('h2', { style: 'margin:16px 4px 8px' }, 'रीडर वार'));
+  if (!d.readers.length) $app.append(h('div', { class: 'card muted' }, 'अभी कोई डेटा नहीं।'));
+  d.readers.forEach(r => {
+    const p = pct(r.billedCollected, r.billed);
+    const detail = h('div', { class: 'hidden', style: 'margin-top:8px' },
+      Object.keys(r.forms).map(t => h('div', { class: 'stat' }, h('span', null, fname(t)), h('b', null, r.forms[t]))),
+      h('div', { class: 'muted', style: 'margin-top:6px' }, 'अंतिम एंट्री: ' + (r.last || '—') + (r.billingId ? ' · Billing ID: ' + r.billingId : '')));
+    const card = h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { style: 'flex:1;margin:0' }, r.name),
+        r.billed ? h('b', { style: `font-size:20px;color:${p >= 80 ? 'var(--green)' : p >= 40 ? 'var(--amber)' : 'var(--red)'}` }, p + '%') : null),
+      r.billed ? h('div', { class: 'progress' }, h('div', { style: `width:${p}%;background:${p >= 80 ? 'var(--green)' : p >= 40 ? '#F9A825' : 'var(--red)'}` })) : null,
+      h('div', { class: 'stat' }, h('span', null, 'बिल बनाए (रिपोर्ट)'), h('b', null, r.billed || '—')),
+      r.billed ? h('div', { class: 'stat' }, h('span', null, 'इनमें मोबाइल नंबर मिला'), h('b', null, r.billedCollected)) : null,
+      r.billed ? h('div', { class: 'stat' }, h('span', null, 'इनमें विज़िट दर्ज (कोई भी परिणाम)'), h('b', null, r.billedCovered)) : null,
+      r.billed ? h('div', { class: 'stat' }, h('span', null, 'बाकी (बिल बना, नंबर नहीं)'), h('b', { style: 'color:var(--red)' }, r.billed - r.billedCollected)) : null,
+      h('div', { class: 'stat' }, h('span', null, 'रीडर ने खुद नंबर दर्ज किए'), h('b', null, r.collected)),
+      h('div', { class: 'stat' }, h('span', null, 'आज की एंट्री / कुल एंट्री'), h('b', null, r.today + ' / ' + r.total)),
+      detail);
+    card.addEventListener('click', () => detail.classList.toggle('hidden'));
+    $app.append(card);
+  });
+  const again = h('button', { class: 'btn light' }, '🔄 फिर से लोड करें');
+  again.addEventListener('click', renderProgress);
+  $app.append(h('p', { class: 'muted' }, 'किसी रीडर पर टैप करें – फॉर्म वार गिनती दिखेगी।'), again, signature());
+}
+
 /* ====================== start ====================== */
 async function start() {
   updateNet();
@@ -899,6 +962,18 @@ async function start() {
   } catch (e) { return renderDownload(false); }
   renderHome();
   syncNow();
+  refreshRole();
+}
+async function refreshRole() {
+  const a = getAuth();
+  if (!a || !navigator.onLine) return;
+  try {
+    const r = await api({ action: 'login', pin: a.pin }, 20000);
+    if (r.ok && r.name !== a.name) {
+      setAuth(Object.assign({}, a, { name: r.name }));
+      if (currentView === 'home') renderHome();
+    }
+  } catch (e) { }
 }
 
 if ('serviceWorker' in navigator) {
