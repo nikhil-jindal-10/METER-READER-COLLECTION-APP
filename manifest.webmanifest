@@ -1,6 +1,6 @@
 {
-  "name": "उपभोक्ता सर्वे – EDD II उरई",
-  "short_name": "उपभोक्ता सर्वे",
+  "name": "Meter reader kuthond",
+  "short_name": "Meter reader kuthond",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

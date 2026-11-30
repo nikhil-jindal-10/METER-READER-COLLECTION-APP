@@ -6,7 +6,8 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.3.0';
+const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
 const $app = document.getElementById('app');
@@ -172,7 +173,6 @@ async function syncNow(manual) {
         const res = await api({ action: 'save', pin: auth.pin, record: payload }, 90000);
         if (res.ok) {
           rec.status = 'sent'; rec.sentAt = nowStr();
-          if (rec.photos) { rec.photoCount = rec.photos.length; delete rec.photos; }
           delete rec.error; await recPut(rec); sent++;
         } else {
           rec.status = 'failed'; rec.error = res.error || 'error'; await recPut(rec); failed++;
@@ -317,6 +317,7 @@ function compressImage(file, maxSide = 1280, quality = 0.7) {
 }
 
 /* ====================== views ====================== */
+function signature() { return h('p', { class: 'sign' }, 'Developed by Nikhil Jindal'); }
 let currentView = '';
 $back.addEventListener('click', () => { gpsStop(); renderHome(); });
 
@@ -329,12 +330,12 @@ function renderSetupMissing() {
 
 function renderLogin() {
   currentView = 'login'; setTitle('लॉगिन', false); $app.innerHTML = '';
-  const pin = h('input', { type: 'password', inputmode: 'numeric', maxlength: '6', placeholder: 'PIN', autocomplete: 'off' });
+  const pin = h('input', { type: 'password', inputmode: 'numeric', maxlength: '10', placeholder: 'PIN (4–10 अंक)', autocomplete: 'off' });
   const err = errLine();
   const btn = h('button', { class: 'btn' }, 'लॉगिन करें');
   btn.addEventListener('click', async () => {
     err.textContent = '';
-    if (!/^\d{4,6}$/.test(pin.value)) { err.textContent = '4 से 6 अंकों का PIN डालें'; return; }
+    if (!/^\d{4,10}$/.test(pin.value)) { err.textContent = '4 से 10 अंकों का PIN डालें'; return; }
     if (!navigator.onLine) { err.textContent = 'पहली बार लॉगिन के लिए इंटरनेट चाहिए'; return; }
     btn.disabled = true; btn.textContent = 'जाँच रहे हैं…';
     try {
@@ -347,9 +348,9 @@ function renderLogin() {
     btn.disabled = false; btn.textContent = 'लॉगिन करें';
   });
   $app.append(h('div', { class: 'card' },
-    h('h2', null, 'उपभोक्ता सर्वे – EDD II उरई'),
+    h('h2', null, APP_NAME),
     h('p', { class: 'muted' }, 'ऑफिस से मिला अपना PIN डालें।'),
-    question('PIN', true, pin, err), btn));
+    question('PIN', true, pin, err), btn), signature());
 }
 
 function renderDownload(isUpdate) {
@@ -375,7 +376,7 @@ function renderDownload(isUpdate) {
 }
 
 async function renderHome() {
-  currentView = 'home'; gpsStop(); setTitle('उपभोक्ता सर्वे', false);
+  currentView = 'home'; gpsStop(); setTitle(APP_NAME, false);
   const auth = getAuth();
   const recs = await recAll();
   const today = todayStr();
@@ -397,7 +398,7 @@ async function renderHome() {
     bigBtn('🏪', 'गलत टैरिफ', 'उपयोग टैरिफ से मेल नहीं खाता (फोटो सहित)', () => renderTariff(), '#B5532B'),
   );
   if (failed.length) $app.append(h('div', { class: 'info err' }, `❗ ${failed.length} एंट्री सर्वर ने नहीं ली: ` + esc(failed[0].error || '')));
-  const syncBtn = h('button', { class: 'btn green' }, `⬆️ अभी भेजें (${pend})`);
+  const syncBtn = h('button', { class: 'btn green' }, `⬆️ अभी अपलोड करें (${pend})`);
   syncBtn.addEventListener('click', () => syncNow(true));
   const listBtn = h('button', { class: 'btn light' }, '📋 मेरी एंट्री देखें');
   listBtn.addEventListener('click', renderMyEntries);
@@ -409,7 +410,7 @@ async function renderHome() {
     if (confirm('लॉगआउट करें?')) { setAuth(null); renderLogin(); }
   });
   $app.append(syncBtn, listBtn, updBtn, outBtn,
-    h('p', { class: 'muted', style: 'text-align:center;margin-top:16px' }, `सूची: ${DATA.savedAt || '—'} · ऐप v${APP_VERSION}`));
+    h('p', { class: 'muted', style: 'text-align:center;margin-top:16px' }, `सूची: ${DATA.savedAt || '—'} · ऐप v${APP_VERSION}`), signature());
   updateNet();
 }
 function bigBtn(ico, title, sub, fn, color) {
@@ -418,6 +419,27 @@ function bigBtn(ico, title, sub, fn, color) {
   return b;
 }
 
+/** Summary box shown before every save. Resolves true (save) or false (go back). */
+function confirmBox(title, rows, warnings = []) {
+  return new Promise(resolve => {
+    const yes = h('button', { class: 'btn green' }, '✅ हाँ, सेव करें');
+    const no = h('button', { class: 'btn gray' }, '✏️ वापस जाएँ, बदलें');
+    const box = h('div', { class: 'modal' }, h('div', { class: 'sheet' },
+      h('h2', null, title),
+      h('div', { class: 'info', style: 'background:#f6f8fb;border:1px solid var(--line)', html: rows.filter(r => r[1]).map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join('<br>') }),
+      warnings.map(w => h('div', { class: 'info warn' }, '⚠️ ' + w)),
+      yes, no));
+    const done = v => { box.remove(); resolve(v); };
+    yes.addEventListener('click', () => done(true));
+    no.addEventListener('click', () => done(false));
+    document.body.append(box);
+  });
+}
+function openPhoto(src) {
+  const ov = h('div', { class: 'viewer' }, h('img', { src }), h('div', { class: 'muted', style: 'color:#ddd;margin-top:8px' }, 'बंद करने के लिए टैप करें'));
+  ov.addEventListener('click', () => ov.remove());
+  document.body.append(ov);
+}
 async function renderMyEntries() {
   currentView = 'list'; setTitle('मेरी एंट्री', true);
   const recs = (await recAll()).sort((a, b) => b.time.localeCompare(a.time)).slice(0, 100);
@@ -430,7 +452,11 @@ async function renderMyEntries() {
     let detail = r.type === 'mobile' ? (r.mobile || r.statusLabel || '') : r.type === 'duplicate' ? (r.accounts || []).map(a => a.acct).join(', ') : (r.actualUseLabel || '');
     $app.append(h('div', { class: 'card' },
       h('div', { class: 'row' }, h('b', { style: 'flex:1' }, names[r.type] + ' · ' + (r.acct || (r.accounts && r.accounts[0] && r.accounts[0].acct) || '')), h('span', { class: 'pill ' + s[0] }, s[1])),
-      h('div', { class: 'muted' }, r.time + ' · ' + detail + (r.error ? ' · ' + r.error : ''))));
+      h('div', { class: 'muted' }, r.time + ' · ' + detail + (r.error ? ' · ' + r.error : '')),
+      r.photos && r.photos.length ? h('div', { class: 'photos' }, r.photos.map(src => {
+        const im = h('img', { src }); im.addEventListener('click', () => openPhoto(src));
+        return h('div', { class: 'ph' }, im);
+      })) : null));
   });
 }
 
@@ -475,6 +501,8 @@ async function renderMobile() {
     if (mob1.value.length === 10) {
       if (!validMobile(mob1.value)) mErr.textContent = 'सही 10 अंकों का मोबाइल नंबर डालें (6, 7, 8 या 9 से शुरू)';
       else {
+        const old = acc.state.consumer && acc.state.consumer.oldMobile;
+        if (old && old === mob1.value) dupWarn.append(h('div', { class: 'info warn' }, `⚠️ यह वही नंबर है जो पहले से रिकॉर्ड में दर्ज है (${old})। उपभोक्ता से पक्का करें कि यह नंबर सही और चालू है।`));
         const same = recs.filter(r => r.type === 'mobile' && r.mobile === mob1.value && r.acct !== acc.state.acct);
         if (same.length) dupWarn.append(h('div', { class: 'info warn' }, `⚠️ यह नंबर पहले ${same.length} और खाते (${same.slice(0, 3).map(r => r.acct).join(', ')}) में डाला जा चुका है। उपभोक्ता से पक्का करें।`));
       }
@@ -496,6 +524,17 @@ async function renderMobile() {
     }
     if (bad) return;
     const c = st.consumer;
+    const resLabel = STATUS_OPTS.find(o => o[0] === status.value)[1];
+    const warns = [];
+    if (status.value === 'collected' && c && c.oldMobile && c.oldMobile === mob1.value)
+      warns.push(`यह नंबर (${mob1.value}) पहले से रिकॉर्ड में दर्ज है। क्या उपभोक्ता ने पक्का किया है कि यही नंबर सही है?`);
+    if (!c) warns.push('यह खाता सूची में नहीं है – खाता संख्या फिर से देख लें।');
+    if (!await confirmBox('क्या यह जानकारी सही है?', [
+      ['खाता', st.acct], ['नाम', c ? c.name : notFoundName.value.trim()], ['गाँव', c && c.village],
+      ['नाम/पता सही?', c ? (detailsOk.value === 'yes' ? 'हाँ' : 'नहीं') : ''], ['परिणाम', resLabel],
+      ['मोबाइल', status.value === 'collected' ? mob1.value : ''],
+      ['नंबर किसका', status.value === 'collected' && owner.value ? OWNER_OPTS.find(o => o[0] === owner.value)[1] : ''],
+      ['टिप्पणी', remarks.value.trim()]], warns)) return;
     const rec = {
       id: uid(), type: 'mobile', time: nowStr(), status: 'pending', acct: st.acct,
       consumer: c ? { name: c.name, father: c.father, village: c.village, sdo: c.sdo, oldMobile: c.oldMobile } : null,
@@ -564,6 +603,11 @@ function renderDuplicate() {
     if (new Set(accts).size !== accts.length) { toast('एक ही खाता संख्या दो बार डाली गई है'); bad = true; }
     if (!reason.value) { toast('कारण चुनें'); bad = true; }
     if (bad) return;
+    const inUseText = inUse.value === 'all' ? 'सभी चालू' : inUse.value === 'unknown' ? 'पता नहीं' : (inUse.value || '');
+    const dupRows = filled.map((f, i) => [`खाता ${i + 1}`, f.state.acct + ' – ' + (f.state.consumer ? f.state.consumer.name : '(सूची में नहीं)')]);
+    if (!await confirmBox('क्या यह जानकारी सही है?', dupRows.concat([
+      ['कारण', DUP_REASONS.find(o => o[0] === reason.value)[1]], ['इस्तेमाल में', inUseText], ['टिप्पणी', remarks.value.trim()]]),
+      filled.some(f => !f.state.consumer) ? ['कोई खाता सूची में नहीं है – खाता संख्या फिर से देख लें।'] : [])) return;
     const rec = {
       id: uid(), type: 'duplicate', time: nowStr(), status: 'pending',
       accounts: filled.map(f => ({ acct: f.state.acct, consumer: f.state.consumer ? { name: f.state.consumer.name, sdo: f.state.consumer.sdo } : { name: '(सूची में नहीं)', sdo: '' } })),
@@ -588,7 +632,7 @@ function renderDuplicate() {
 
 /* ---------- Form 3: Wrong tariff ---------- */
 const USE_OPTS = [['domestic', '🏠 घरेलू'], ['commercial', '🏪 व्यावसायिक (दुकान/ऑफिस)'], ['industrial', '🏭 औद्योगिक (चक्की/वर्कशॉप)'],
-  ['agri', '🌾 कृषि / नलकूप'], ['institution', '🏫 सरकारी / संस्था'], ['other', 'अन्य']];
+  ['agri', '🌾 कृषि / नलकूप'], ['private_school', '🎒 निजी स्कूल'], ['institution', '🏫 सरकारी / संस्था'], ['other', 'अन्य']];
 
 function renderTariff() {
   currentView = 'tariff'; setTitle('🏪 गलत टैरिफ', true); $app.innerHTML = '';
@@ -599,7 +643,6 @@ function renderTariff() {
   const acc = accountField({ showTariff: true, onChange: st => nameBlock.classList.toggle('hidden', !(st.acct && !st.consumer)) });
   const use = chips(USE_OPTS);
   const activity = h('input', { type: 'text', placeholder: 'जैसे: किराना दुकान, आटा चक्की, ढाबा' });
-  const estLoad = h('input', { type: 'number', inputmode: 'decimal', step: '0.1', min: '0', placeholder: 'kW (वैकल्पिक)' });
   const photos = photoPicker(3);
   const remarks = h('textarea', { placeholder: 'कोई और जानकारी (वैकल्पिक)' });
 
@@ -612,14 +655,20 @@ function renderTariff() {
     if (!activity.value.trim()) { toast('क्या गतिविधि दिखी – लिखें'); bad = true; }
     if (!photos.photos.length) { toast('कम से कम 1 फोटो लें'); bad = true; }
     if (bad) return;
-    if (!GPS.best && !confirm('GPS अभी नहीं मिला। बिना GPS के सेव करें?')) return;
     const c = st.consumer;
     const label = USE_OPTS.find(o => o[0] === use.value)[1].replace(/^\S+\s/, '');
+    const tw = [];
+    if (!GPS.best) tw.push('GPS अभी नहीं मिला – बिना लोकेशन के सेव होगा।');
+    if (!c) tw.push('यह खाता सूची में नहीं है – खाता संख्या फिर से देख लें।');
+    if (!await confirmBox('क्या यह जानकारी सही है?', [
+      ['खाता', st.acct], ['नाम', c ? c.name : notFoundName.value.trim()], ['टैरिफ कोड', c && c.tariff],
+      ['वास्तविक उपयोग', label], ['गतिविधि', activity.value.trim()], ['फोटो', photos.photos.length + ''],
+      ['टिप्पणी', remarks.value.trim()]], tw)) return;
     const rec = {
       id: uid(), type: 'tariff', time: nowStr(), status: 'pending', acct: st.acct,
       consumer: c ? { name: c.name, village: c.village, sdo: c.sdo, tariff: c.tariff, load: c.load } : null,
       newName: c ? '' : notFoundName.value.trim(),
-      actualUse: label, actualUseLabel: label, activity: activity.value.trim(), estLoad: estLoad.value,
+      actualUse: label, actualUseLabel: label, activity: activity.value.trim(),
       photos: photos.photos.slice(), remarks: remarks.value.trim(), gps: GPS.best
     };
     await recPut(rec);
@@ -631,7 +680,6 @@ function renderTariff() {
   $app.append(h('div', { class: 'card' }, acc.el, nameBlock,
     question('परिसर में वास्तविक उपयोग', true, use.el),
     question('क्या गतिविधि दिखी?', true, activity),
-    question('अनुमानित भार (kW)', false, estLoad),
     question('परिसर की फोटो (1–3)', true, photos.el),
     question('टिप्पणी', false, remarks), gpsEl),
     h('div', { class: 'bar' }, save));
