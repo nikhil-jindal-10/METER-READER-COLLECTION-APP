@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
