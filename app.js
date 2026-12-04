@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '3.1.0';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -80,7 +80,10 @@ async function tx(store, mode, fn) {
 const req2p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const kvGet = k => tx('kv', 'readonly', s => req2p(s.get(k)));
 const kvSet = (k, v) => tx('kv', 'readwrite', s => { s.put(v, k); });
-const recPut = r => tx('records', 'readwrite', s => { s.put(r); });
+const recPut = r => {
+  if (typeof LOCAL_RECS !== 'undefined') { const i = LOCAL_RECS.findIndex(x => x.id === r.id); if (i >= 0) LOCAL_RECS[i] = r; else LOCAL_RECS.push(r); }
+  return tx('records', 'readwrite', s => { s.put(r); });
+};
 const recAll = () => tx('records', 'readonly', s => req2p(s.getAll()));
 
 /* ====================== auth ====================== */
@@ -164,9 +167,9 @@ async function syncNow(manual) {
   if (!auth || !SCRIPT_URL) return;
   if (!navigator.onLine) { if (manual) toast('इंटरनेट नहीं है – नेटवर्क मिलते ही अपने आप भेजेंगे'); return; }
   syncing = true; updateNet();
-  let sent = 0, failed = 0;
+  let sent = 0, failed = 0, dups = 0;
   try {
-    const all = (await recAll()).filter(r => r.status !== 'sent').sort((a, b) => a.time.localeCompare(b.time));
+    const all = (await recAll()).filter(isPending).sort((a, b) => a.time.localeCompare(b.time));
     for (const rec of all) {
       try {
         const payload = Object.assign({}, rec); delete payload.status; delete payload.error;
@@ -174,6 +177,8 @@ async function syncNow(manual) {
         if (res.ok) {
           rec.status = 'sent'; rec.sentAt = nowStr();
           delete rec.error; await recPut(rec); sent++;
+        } else if (res.dupAccount) {
+          rec.status = 'dup'; rec.error = res.error || 'यह खाता पहले से दर्ज है'; await recPut(rec); dups++;
         } else {
           rec.status = 'failed'; rec.error = res.error || 'error'; await recPut(rec); failed++;
           if (res.auth === false) { toast('PIN अब मान्य नहीं है – ऑफिस से संपर्क करें', 4000); break; }
@@ -182,11 +187,27 @@ async function syncNow(manual) {
     }
   } finally {
     syncing = false; updateNet();
-    if (manual || sent) toast(sent ? `✅ ${sent} एंट्री अपलोड हुईं` + (failed ? `, ${failed} बाकी` : '') : (failed ? 'भेजने में दिक्कत – बाद में फिर कोशिश होगी' : 'अपलोड को कुछ बाकी नहीं'));
+    if (manual || sent || dups) toast((sent ? `✅ ${sent} एंट्री अपलोड हुईं` + (failed ? `, ${failed} बाकी` : '') : (failed ? 'भेजने में दिक्कत – बाद में फिर कोशिश होगी' : (dups ? '' : 'अपलोड को कुछ बाकी नहीं')))
+      + (dups ? ` ⚠️ ${dups} एंट्री नहीं ली गई – खाता पहले से दर्ज था` : ''), dups ? 4500 : 2500);
+
     if (currentView === 'home') renderHome();
   }
 }
-async function pendingCount() { return (await recAll()).filter(r => r.status !== 'sent').length; }
+function isPending(r) { return r.status !== 'sent' && r.status !== 'dup'; }
+async function pendingCount() { return (await recAll()).filter(isPending).length; }
+
+/* ---------- accounts already entered (no repeat entry for the same account in the same form) ---------- */
+function recAccts(r) { return r.type === 'duplicate' ? (r.accounts || []).map(x => x.acct) : [r.acct]; }
+var LOCAL_RECS = [];
+async function refreshLocalRecs() { LOCAL_RECS = await recAll(); }
+/** Returns a Hindi message if this account can't be entered again in this form, else ''. */
+function blockedMsg(type, acct) {
+  if (!acct || type === 'bcd') return '';
+  const local = LOCAL_RECS.find(r => r.type === type && r.status !== 'dup' && recAccts(r).includes(acct) && (type !== 'mobile' || r.mobile));
+  if (local) return `⛔ यह खाता इस फॉर्म में ${local.time} को आप दर्ज कर चुके हैं – दोबारा एंट्री नहीं हो सकती।`;
+  return '';
+}
+
 async function updateNet() {
   const p = await pendingCount().catch(() => 0);
   $net.textContent = (navigator.onLine ? '🟢 ऑनलाइन' : '🔴 ऑफलाइन') + (syncing ? ' · भेज रहे…' : (p ? ` · ${p} बाकी` : ''));
@@ -247,7 +268,7 @@ function consumerCard(c, { showTariff, showMeter } = {}) {
 }
 
 /** Account number field with instant lookup. */
-function accountField({ label = 'खाता संख्या (Account No.)', showTariff = false, showMeter = false, onChange } = {}) {
+function accountField({ label = 'खाता संख्या (Account No.)', showTariff = false, showMeter = false, formType = '', onChange } = {}) {
   const input = h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', placeholder: 'बिल पर लिखी खाता संख्या', maxlength: '10' });
   const out = h('div');
   const err = errLine();
@@ -257,7 +278,9 @@ function accountField({ label = 'खाता संख्या (Account No.)',
     const v = input.value;
     state.acct = v.length >= 5 ? pad10(v) : '';
     state.consumer = state.acct ? lookup(v) : null;
+    state.blocked = formType ? blockedMsg(formType, state.acct) : '';
     out.innerHTML = ''; err.textContent = '';
+    if (state.blocked) out.append(h('div', { class: 'info err' }, state.blocked));
     if (state.consumer) out.append(consumerCard(state.consumer, { showTariff, showMeter }));
     else if (v.length >= 5) out.append(h('div', { class: 'info warn' }, '⚠️ यह खाता संख्या सूची में नहीं मिली। नंबर दोबारा जाँचें। फिर भी आगे बढ़ सकते हैं।'));
     onChange && onChange(state);
@@ -382,7 +405,8 @@ async function renderHome() {
   const recs = await recAll();
   const today = todayStr();
   const cnt = t => recs.filter(r => r.type === t && r.time.startsWith(today)).length;
-  const pend = recs.filter(r => r.status !== 'sent').length;
+  LOCAL_RECS = recs;
+  const pend = recs.filter(isPending).length;
   const failed = recs.filter(r => r.status === 'failed');
   $app.innerHTML = '';
   $app.append(
@@ -447,7 +471,7 @@ function openPhoto(src) {
 async function renderMyEntries() {
   currentView = 'list'; setTitle('मेरी एंट्री', true);
   const recs = (await recAll()).sort((a, b) => b.time.localeCompare(a.time)).slice(0, 150);
-  const st = { sent: ['sent', 'अपलोड हुआ'], pending: ['pending', 'बाकी'], failed: ['failed', 'त्रुटि'] };
+  const st = { sent: ['sent', 'अपलोड हुआ'], pending: ['pending', 'बाकी'], failed: ['failed', 'त्रुटि'], dup: ['failed', 'दोहराव – नहीं ली गई'] };
   $app.innerHTML = '';
   if (!recs.length) $app.append(h('div', { class: 'card muted' }, 'अभी कोई एंट्री नहीं।'));
   recs.forEach(r => {
@@ -472,7 +496,7 @@ const OWNER_OPTS = [['self', 'स्वयं'], ['family', 'परिवार 
 
 async function renderMobile() {
   currentView = 'mobile'; setTitle('📱 मोबाइल नंबर संग्रह', true); $app.innerHTML = '';
-  const recs = await recAll();
+  const recs = await recAll(); LOCAL_RECS = recs;
   const gpsEl = h('div', { class: 'gps' });
   const notFoundName = h('input', { type: 'text', placeholder: 'उपभोक्ता का नाम' });
   const nameBlock = question('उपभोक्ता का नाम लिखें', true, notFoundName);
@@ -480,12 +504,13 @@ async function renderMobile() {
   const detailsBlock = question('क्या ऊपर दिखाया गया नाम/पता सही है?', true, detailsOk.el);
   const prevWarn = h('div');
   const acc = accountField({
+    formType: 'mobile',
     onChange: st => {
-      nameBlock.classList.toggle('hidden', !(st.acct && !st.consumer));
-      detailsBlock.classList.toggle('hidden', !st.consumer);
+      nameBlock.classList.toggle('hidden', !(st.acct && !st.consumer) || !!st.blocked);
+      detailsBlock.classList.toggle('hidden', !st.consumer || !!st.blocked);
       prevWarn.innerHTML = '';
-      const prev = st.acct && recs.find(r => r.type === 'mobile' && r.acct === st.acct && r.status !== 'deleted');
-      if (prev) prevWarn.append(h('div', { class: 'info warn' }, `ℹ️ यह खाता ${prev.time} को पहले भी दर्ज हुआ था (${prev.mobile || prev.statusLabel})। दोबारा सेव करने पर नई एंट्री जुड़ेगी।`));
+      const prev = !st.blocked && st.acct && recs.find(r => r.type === 'mobile' && r.acct === st.acct && r.status !== 'dup');
+      if (prev) prevWarn.append(h('div', { class: 'info warn' }, `ℹ️ यह खाता ${prev.time} को दर्ज हुआ था पर नंबर नहीं मिला (${prev.statusLabel || ''})। अब नंबर मिले तो दर्ज करें।`));
     }
   });
   nameBlock.classList.add('hidden'); detailsBlock.classList.add('hidden');
@@ -520,6 +545,7 @@ async function renderMobile() {
   save.addEventListener('click', async () => {
     const st = acc.state; let bad = false;
     acc.err.textContent = ''; mErr.textContent = ''; m2Err.textContent = '';
+    if (st.blocked) { toast(st.blocked, 4000); return; }
     if (!st.acct) { acc.err.textContent = 'खाता संख्या (5–10 अंक) डालें'; bad = true; }
     if (st.acct && !st.consumer && !notFoundName.value.trim()) { toast('उपभोक्ता का नाम लिखें'); bad = true; }
     if (st.consumer && !detailsOk.value) { toast('नाम/पता सही है या नहीं – चुनें'); bad = true; }
@@ -593,7 +619,7 @@ function renderDuplicate() {
   }
   function addAccount() {
     const n = fields.length + 1;
-    const f = accountField({ label: `खाता संख्या ${n}`, onChange: redrawInUse });
+    const f = accountField({ label: `खाता संख्या ${n}`, formType: 'duplicate', onChange: redrawInUse });
     fields.push(f);
     accWrap.append(h('div', { class: 'acc-block' }, f.el));
     if (fields.length >= 3) addBtn.classList.add('hidden');
@@ -610,6 +636,8 @@ function renderDuplicate() {
     let bad = false;
     fields.forEach(f => { f.err.textContent = ''; });
     const filled = fields.filter(f => f.state.acct);
+    const blk = fields.find(f => f.state.blocked);
+    if (blk) { toast(blk.state.blocked, 4000); return; }
     if (!fields[0].state.acct) { fields[0].err.textContent = 'खाता संख्या डालें'; bad = true; }
     if (!fields[1].state.acct) { fields[1].err.textContent = 'दूसरी खाता संख्या डालें'; bad = true; }
     const accts = filled.map(f => f.state.acct);
@@ -768,7 +796,7 @@ function renderForm(type) {
     const nameBlock = question('उपभोक्ता का नाम लिखें', true, notFoundName);
     nameBlock.classList.add('hidden');
     const warnBox = h('div');
-    acc = accountField(Object.assign({}, spec.account, {
+    acc = accountField(Object.assign({}, spec.account, { formType: type,
       onChange: st => {
         nameBlock.classList.toggle('hidden', !(st.acct && !st.consumer));
         warnBox.innerHTML = '';
@@ -815,6 +843,7 @@ function renderForm(type) {
     const st = acc ? acc.state : null; const c = st && st.consumer;
     if (acc) {
       acc.err.textContent = '';
+      if (st.blocked) return toast(st.blocked, 4000);
       if (!st.acct) { acc.err.textContent = 'खाता संख्या (5–10 अंक) डालें'; acc.input.scrollIntoView({ block: 'center' }); return; }
       if (!c && !notFoundName.value.trim()) return toast('उपभोक्ता का नाम लिखें');
     }
@@ -888,66 +917,178 @@ const FORMS = [
 ];
 FORMS.forEach(f => { if (!f.open) f.open = () => renderForm(f.type); });
 
-/* ---------- Supervisor: progress ---------- */
+/* ---------- Progress (all readers) ---------- */
+let REPORT = null;
 async function renderProgress() {
   currentView = 'progress'; gpsStop(); setTitle('📊 मीटर रीडर प्रगति', true);
   $app.innerHTML = '';
-  const wait = h('div', { class: 'card muted' }, 'सर्वर से प्रगति ला रहे हैं…');
+  const wait = h('div', { class: 'card muted' }, 'सर्वर से प्रगति ला रहे हैं… (पहली बार 20–40 सेकंड)');
   $app.append(wait);
   if (!navigator.onLine) { wait.textContent = 'प्रगति देखने के लिए इंटरनेट चाहिए।'; return; }
   let d;
-  try { d = await api({ action: 'progress', pin: getAuth().pin }, 120000); }
+  try { d = await api({ action: 'report', pin: getAuth().pin }, 180000); }
   catch (e) { wait.textContent = 'सर्वर से संपर्क नहीं हो सका – फिर कोशिश करें।'; return; }
   if (currentView !== 'progress') return;
-  if (!d.ok) { wait.textContent = '❌ ' + (d.error || 'त्रुटि'); return; }
-  $app.innerHTML = '';
-  const pct = (a, b) => b ? Math.round(a * 100 / b) : 0;
-  const fname = t => { const f = FORMS.find(x => x.type === t); return f ? f.ico + ' ' + f.name : t; };
+  if (!d.ok) { wait.textContent = '❌ ' + (d.error === 'unknown action' ? 'सर्वर (Code.gs) पुराना है – नया Code.gs डिप्लॉय करें।' : (d.error || 'त्रुटि')); return; }
+  REPORT = prepareReport(d);
+  drawProgress({ cat: '', reader: '' });
+}
 
-  // billed report status
-  const b = d.billed;
-  const bCard = h('div', { class: 'card' }, h('h2', null, '🧾 बिल्ड रिपोर्ट'));
-  if (!b.loaded) bCard.append(h('div', { class: 'info warn' }, 'बिल्ड रिपोर्ट अभी नहीं डाली गई (या खाता संख्या वाला कॉलम नहीं मिला)। Google Sheet के "BilledReport" टैब में रिपोर्ट इम्पोर्ट करें।'));
-  else {
-    bCard.append(h('div', { class: 'stat' }, h('span', null, 'रिपोर्ट में खाते'), h('b', null, b.rows.toLocaleString('en-IN'))),
-      h('div', { class: 'stat' }, h('span', null, 'खाता कॉलम / रीडर कॉलम'), h('b', null, (b.accountCol || '—') + ' / ' + (b.readerCol || '—'))));
-    if (!b.readerCol) bCard.append(h('div', { class: 'info warn' }, 'रिपोर्ट में रीडर वाला कॉलम नहीं मिला। Config टैब में BILLED_READER_COL भरें।'));
-    if (b.unmatched) bCard.append(h('div', { class: 'info warn' }, `${b.unmatched} बिल किसी रीडर से नहीं जुड़े। Readers टैब के "Billing ID" कॉलम में ये ID डालें: ` + b.unmatchedIds.join(', ')));
-  }
-  // overall
-  const ft = d.formTotals || {};
-  const overall = h('div', { class: 'card' }, h('h2', null, 'कुल'),
-    h('div', { class: 'stat' }, h('span', null, 'मोबाइल फॉर्म में दर्ज खाते'), h('b', null, d.totals.mobileAccounts.toLocaleString('en-IN'))),
-    h('div', { class: 'stat' }, h('span', null, 'जिनका मोबाइल नंबर मिला'), h('b', null, d.totals.collectedAccounts.toLocaleString('en-IN'))),
-    FORMS.filter(f => ft[f.type] && ft[f.type].total).map(f => h('div', { class: 'stat' }, h('span', null, f.ico + ' ' + f.name),
-      h('b', null, `${ft[f.type].total} (आज ${ft[f.type].today})`))));
-  $app.append(h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'अपडेट: ' + d.generatedAt), bCard, overall);
-
-  // per reader
-  $app.append(h('h2', { style: 'margin:16px 4px 8px' }, 'रीडर वार'));
-  if (!d.readers.length) $app.append(h('div', { class: 'card muted' }, 'अभी कोई डेटा नहीं।'));
-  d.readers.forEach(r => {
-    const p = pct(r.billedCollected, r.billed);
-    const detail = h('div', { class: 'hidden', style: 'margin-top:8px' },
-      Object.keys(r.forms).map(t => h('div', { class: 'stat' }, h('span', null, fname(t)), h('b', null, r.forms[t]))),
-      h('div', { class: 'muted', style: 'margin-top:6px' }, 'अंतिम एंट्री: ' + (r.last || '—') + (r.billingId ? ' · Billing ID: ' + r.billingId : '')));
-    const card = h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h2', { style: 'flex:1;margin:0' }, r.name),
-        r.billed ? h('b', { style: `font-size:20px;color:${p >= 80 ? 'var(--green)' : p >= 40 ? 'var(--amber)' : 'var(--red)'}` }, p + '%') : null),
-      r.billed ? h('div', { class: 'progress' }, h('div', { style: `width:${p}%;background:${p >= 80 ? 'var(--green)' : p >= 40 ? '#F9A825' : 'var(--red)'}` })) : null,
-      h('div', { class: 'stat' }, h('span', null, 'बिल बनाए (रिपोर्ट)'), h('b', null, r.billed || '—')),
-      r.billed ? h('div', { class: 'stat' }, h('span', null, 'इनमें मोबाइल नंबर मिला'), h('b', null, r.billedCollected)) : null,
-      r.billed ? h('div', { class: 'stat' }, h('span', null, 'इनमें विज़िट दर्ज (कोई भी परिणाम)'), h('b', null, r.billedCovered)) : null,
-      r.billed ? h('div', { class: 'stat' }, h('span', null, 'बाकी (बिल बना, नंबर नहीं)'), h('b', { style: 'color:var(--red)' }, r.billed - r.billedCollected)) : null,
-      h('div', { class: 'stat' }, h('span', null, 'रीडर ने खुद नंबर दर्ज किए'), h('b', null, r.collected)),
-      h('div', { class: 'stat' }, h('span', null, 'आज की एंट्री / कुल एंट्री'), h('b', null, r.today + ' / ' + r.total)),
-      detail);
-    card.addEventListener('click', () => detail.classList.toggle('hidden'));
-    $app.append(card);
+/* turn the server's report into account rows the screen can filter */
+function prepareReport(d) {
+  const rows = [];
+  const seen = new Set();
+  const master = {};
+  const catOf = (billedCat, acct) => {
+    if (billedCat) return billedCat;
+    const c = lookup(acct);
+    return c && c.tariff ? c.tariff : 'अज्ञात';
+  };
+  d.billed.forEach(b => {
+    const [acct, readerName, readerId, cat, name, village, date] = b;
+    seen.add(acct);
+    const m = d.mobile[acct];
+    const c = (!name || !village) ? lookup(acct) : null;
+    rows.push({ acct, billed: true, reader: readerName || (readerId ? readerId + ' (अज्ञात ID)' : 'अज्ञात'), cat: catOf(cat, acct),
+      name: name || (c ? c.name : ''), village: village || (c ? c.village : ''), date,
+      status: !m ? 'none' : (m[0] ? 'got' : 'nonum'), mobile: m ? m[0] : '', result: m ? m[1] : '', by: m ? m[2] : '', at: m ? m[3] : '' });
   });
+  Object.keys(d.mobile).forEach(acct => {
+    if (seen.has(acct)) return;
+    const m = d.mobile[acct], c = lookup(acct);
+    rows.push({ acct, billed: false, reader: m[2], cat: catOf('', acct), name: c ? c.name : '', village: c ? c.village : '', date: '',
+      status: m[0] ? 'got' : 'nonum', mobile: m[0], result: m[1], by: m[2], at: m[3] });
+  });
+  const catByAcct = {}; rows.forEach(r => { catByAcct[r.acct] = r.cat; });
+  // every mobile form entry (who filled it, number or not, possible duplicate)
+  const mob = (d.mobileList || []).map(([acct, by, num, at, dup]) => ({ acct, by, num, at, dup, cat: catByAcct[acct] || catOf('', acct) }));
+  const cats = [...new Set(rows.map(r => r.cat).concat(mob.map(x => x.cat)))].sort();
+  const readers = [...new Set(rows.filter(r => r.billed).map(r => r.reader).concat(Object.keys(d.counts)))].sort();
+  return { d, rows, mob, cats, readers };
+}
+
+const STATUS_TXT = { got: 'नंबर मिला', nonum: 'एंट्री हुई, नंबर नहीं मिला', none: 'मोबाइल एंट्री नहीं हुई' };
+function pctOf(a, b) { return b ? Math.round(a * 100 / b) : 0; }
+function colorFor(p) { return p >= 80 ? 'var(--green)' : p >= 40 ? '#F9A825' : 'var(--red)'; }
+
+function drawProgress(f) {
+  const { d, rows, mob, cats, readers } = REPORT;
+  $app.innerHTML = '';
+  const bi = d.billedInfo;
+
+  // 1. till what date the billed report is
+  $app.append(h('div', { class: 'card', style: 'background:#0B3D2E;color:#fff;border:0' },
+    h('div', { style: 'font-size:14px;opacity:.85' }, 'बिल्ड रिपोर्ट'),
+    h('div', { style: 'font-size:22px;font-weight:700' }, bi.reportDate ? bi.reportDate + ' तक का डेटा' : (bi.loaded ? 'तारीख उपलब्ध नहीं' : 'अभी नहीं आई')),
+    h('div', { style: 'font-size:12px;opacity:.75;margin-top:4px' }, 'अपडेट: ' + d.generatedAt + (bi.lastImport ? ' · ' + bi.lastImport : ''))));
+
+  // filters
+  const selCat = h('select', null, h('option', { value: '' }, 'सभी सप्लाई कैटेगरी'), cats.map(c => h('option', { value: c, selected: c === f.cat }, c)));
+  const selRd = h('select', null, h('option', { value: '' }, 'सभी मीटर रीडर'), readers.map(r => h('option', { value: r, selected: r === f.reader }, r)));
+  selCat.addEventListener('change', () => drawProgress({ cat: selCat.value, reader: selRd.value }));
+  selRd.addEventListener('change', () => drawProgress({ cat: selCat.value, reader: selRd.value }));
+  $app.append(h('div', { class: 'card' }, question('सप्लाई कैटेगरी', false, selCat), question('मीटर रीडर', false, selRd)));
+
+  const inCat = c => !f.cat || c === f.cat;
+  const billedRows = rows.filter(r => r.billed && inCat(r.cat));
+  const mobF = mob.filter(x => inCat(x.cat));
+  const fname = t => { const x = FORMS.find(y => y.type === t); return x ? x.ico + ' ' + x.name : t; };
+
+  function block(title, billedN, forms, got, others, dups, notGot) {
+    const p = pctOf(billedN - notGot, billedN);
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { style: 'flex:1;margin:0' }, title), billedN ? h('b', { style: `font-size:20px;color:${colorFor(p)}` }, p + '%') : null),
+      billedN ? h('div', { class: 'progress' }, h('div', { style: `width:${p}%;background:${colorFor(p)}` })) : null,
+      statRow('🧾 बिल बने (बिल्ड रिपोर्ट के अनुसार)', bi.loaded ? billedN : '—'),
+      statRow('📝 मोबाइल नंबर फॉर्म भरे', forms),
+      statRow('✅ मोबाइल नंबर मिले', got, 'var(--green)'),
+      statRow('🔴 बिल बने पर मोबाइल नंबर नहीं मिला', bi.loaded ? notGot : '—', 'var(--red)'),
+      dups ? statRow('⚠️ संभावित डुप्लीकेट एंट्री', dups, 'var(--amber)') : null,
+      others.length ? h('div', { class: 'muted', style: 'margin:10px 0 2px;font-weight:600' }, 'अन्य फॉर्म') : null,
+      others.map(([t, n]) => statRow(fname(t), n)));
+  }
+  const otherForms = names => FORMS.filter(x => x.type !== 'mobile').map(x => [x.type, names.reduce((a, n) => a + (((d.counts[n] || {})[x.type] || [0])[0]), 0)]).filter(x => x[1]);
+
+  // 2. whole subdivision (or the chosen reader)
+  if (!f.reader) {
+    const got = mobF.filter(x => x.num).length;
+    $app.append(block('पूरा उपखण्ड', billedRows.length, mobF.length, got, otherForms(Object.keys(d.counts)), mobF.filter(x => x.dup).length,
+      billedRows.filter(r => r.status !== 'got').length));
+  }
+
+  // 3. meter reader wise
+  $app.append(h('h2', { style: 'margin:16px 4px 8px' }, 'मीटर रीडर वार'));
+  const list = (f.reader ? [f.reader] : readers).map(name => {
+    const myBilled = billedRows.filter(r => r.reader === name);
+    const mine = mobF.filter(x => x.by === name);
+    return { name, billedN: myBilled.length, notGot: myBilled.filter(r => r.status !== 'got').length,
+      forms: mine.length, got: mine.filter(x => x.num).length, dups: mine.filter(x => x.dup).length, others: otherForms([name]) };
+  }).filter(x => x.billedN || x.forms || x.others.length)
+    .sort((a, b) => b.notGot - a.notGot || b.billedN - a.billedN);
+  if (!list.length) $app.append(h('div', { class: 'card muted' }, 'इस फ़िल्टर में कोई डेटा नहीं।'));
+  list.forEach(x => $app.append(block(x.name, x.billedN, x.forms, x.got, x.others, x.dups, x.notGot)));
+  $app.append(h('p', { class: 'muted' }, '"बिल बने पर नंबर नहीं मिला" = रीडर के बिल वाले खाते जिनका मोबाइल नंबर अभी तक किसी ने दर्ज नहीं किया। "नंबर मिले" = रीडर ने खुद जितने नंबर दर्ज किए।'));
+
+  // downloads (account-wise)
+  const selSt = h('select', null, h('option', { value: '' }, 'सभी खाते'), h('option', { value: 'got' }, 'नंबर मिला'),
+    h('option', { value: 'nonum' }, 'एंट्री हुई, नंबर नहीं'), h('option', { value: 'none' }, 'मोबाइल एंट्री नहीं हुई'));
+  const xBtn = h('button', { class: 'btn', style: 'margin-top:8px' }, '⬇️ Excel डाउनलोड');
+  const pBtn = h('button', { class: 'btn gray' }, '⬇️ PDF डाउनलोड');
+  const listRows = () => rows.filter(r => inCat(r.cat) && (!f.reader || r.reader === f.reader) && (!selSt.value || r.status === selSt.value));
+  xBtn.addEventListener('click', () => downloadExcel(listRows(), f, selSt));
+  pBtn.addEventListener('click', () => downloadPdf(listRows(), f, selSt));
+  $app.append(h('div', { class: 'card' }, h('h2', null, '⬇️ खाते वार सूची'),
+    h('p', { class: 'muted', style: 'margin:0' }, 'ऊपर चुनी गई कैटेगरी और रीडर के अनुसार।'),
+    question('किन खातों की सूची', false, selSt), xBtn, pBtn));
+
   const again = h('button', { class: 'btn light' }, '🔄 फिर से लोड करें');
   again.addEventListener('click', renderProgress);
-  $app.append(h('p', { class: 'muted' }, 'किसी रीडर पर टैप करें – फॉर्म वार गिनती दिखेगी।'), again, signature());
+  $app.append(again, signature());
+}
+function statRow(label, val, color) { return h('div', { class: 'stat' }, h('span', null, label), h('b', { style: color ? `color:${color}` : '' }, val)); }
+
+/* ---------- downloads ---------- */
+const DL_HEAD = ['क्र.', 'खाता संख्या', 'उपभोक्ता का नाम', 'गाँव/क्षेत्र', 'सप्लाई कैटेगरी', 'बिल बनाने वाला रीडर', 'बिल', 'स्थिति', 'मोबाइल नंबर', 'परिणाम', 'एंट्री करने वाला', 'एंट्री समय'];
+function dlRows(list) {
+  return list.map((r, i) => [i + 1, r.acct, r.name, r.village, r.cat, r.billed ? r.reader : '', r.billed ? 'हाँ' : 'नहीं', STATUS_TXT[r.status], r.mobile, r.result, r.by, r.at]);
+}
+function dlTitle(f, selSt) {
+  return ['मोबाइल नंबर स्थिति', f.cat || 'सभी कैटेगरी', f.reader || 'सभी रीडर', selSt.value ? STATUS_TXT[selSt.value] : 'सभी खाते'].join(' – ');
+}
+function loadScript(src) {
+  return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = rej; document.head.append(sc); });
+}
+async function downloadExcel(list, f, selSt) {
+  if (!list.length) return toast('सूची खाली है');
+  toast('Excel बन रही है…');
+  try {
+    if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+    const ws = XLSX.utils.aoa_to_sheet([[dlTitle(f, selSt) + ' (' + REPORT.d.generatedAt + ')'], DL_HEAD].concat(dlRows(list)));
+    ws['!cols'] = [6, 13, 24, 18, 16, 18, 6, 22, 13, 16, 16, 18].map(w => ({ wch: w }));
+    for (let i = 0; i < list.length; i++) { const cell = ws[XLSX.utils.encode_cell({ r: i + 2, c: 1 })]; if (cell) { cell.t = 's'; cell.z = '@'; } }
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'खाते');
+    XLSX.writeFile(wb, `mobile_status_${todayStr()}.xlsx`);
+  } catch (e) { toast('Excel नहीं बन पाई – इंटरनेट जाँचें'); }
+}
+function downloadPdf(list, f, selSt) {
+  if (!list.length) return toast('सूची खाली है');
+  const title = dlTitle(f, selSt);
+  const html = `<!DOCTYPE html><html lang="hi"><head><meta charset="utf-8"><title>${esc(title)}</title>
+<style>@page{size:A4 landscape;margin:10mm}body{font-family:"Noto Sans Devanagari","Nirmala UI",Arial,sans-serif;font-size:10px}
+h1{font-size:14px;margin:0 0 4px}p{margin:0 0 8px;color:#555}table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #999;padding:3px 4px;text-align:left}th{background:#dfe7f2}tr{page-break-inside:avoid}thead{display:table-header-group}</style></head>
+<body><h1>${esc(title)}</h1><p>Meter reader kuthond · ${esc(REPORT.d.generatedAt)} · ${list.length} खाते</p>
+<table><thead><tr>${DL_HEAD.map(x => '<th>' + esc(x) + '</th>').join('')}</tr></thead><tbody>
+${dlRows(list).map(r => '<tr>' + r.map(x => '<td>' + esc(x) + '</td>').join('') + '</tr>').join('')}
+</tbody></table><script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`;
+  const w = window.open('', '_blank');
+  if (w) { w.document.open(); w.document.write(html); w.document.close(); }
+  else {
+    const fr = h('iframe', { style: 'position:fixed;right:0;bottom:0;width:0;height:0;border:0' });
+    document.body.append(fr); fr.contentDocument.open(); fr.contentDocument.write(html.replace(/<script>[\s\S]*<\/script>/, '')); fr.contentDocument.close();
+    setTimeout(() => { fr.contentWindow.print(); setTimeout(() => fr.remove(), 60000); }, 400);
+  }
+  toast('प्रिंट विंडो में "Save as PDF" चुनें', 4000);
 }
 
 /* ====================== start ====================== */
