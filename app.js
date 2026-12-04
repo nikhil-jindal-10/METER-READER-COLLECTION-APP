@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '3.2.1';
+const APP_VERSION = '3.3.0';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -226,7 +226,12 @@ function gpsStart(el) {
     const c = p.coords;
     if (!GPS.best || c.accuracy < GPS.best.acc) GPS.best = { lat: +c.latitude.toFixed(6), lng: +c.longitude.toFixed(6), acc: Math.round(c.accuracy) };
     gpsShow();
-  }, err => { if (GPS.el) GPS.el.textContent = '📍 GPS नहीं मिला – लोकेशन चालू करें (' + err.message + ')'; },
+  }, err => {
+    if (!GPS.el) return;
+    GPS.el.textContent = err.code === 1
+      ? '📍 लोकेशन की अनुमति बंद है: Chrome में ⋮ → Settings → Site settings → Location → इस साइट को "Allow" करें। फ़ोन की Location भी चालू रखें।'
+      : '📍 GPS नहीं मिला – फ़ोन की Location चालू करें, खुले में खड़े हों।';
+  },
     { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
 }
 function gpsShow() {
@@ -295,14 +300,36 @@ function accountField({ label = 'खाता संख्या (Account No.)',
 function photoPicker(max = 3) {
   const photos = [];
   const list = h('div', { class: 'photos' });
-  const file = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden' });
-  const add = h('button', { type: 'button', class: 'addph' }, h('span', null, '📷'), 'फोटो लें');
-  add.addEventListener('click', () => file.click());
-  file.addEventListener('change', async () => {
-    const f = file.files && file.files[0]; file.value = '';
-    if (!f) return;
-    try { photos.push(await compressImage(f)); draw(); } catch (e) { toast('फोटो नहीं ले पाए – दोबारा कोशिश करें'); }
-  });
+  // The file inputs sit inside <label>s (not hidden with display:none, no script click):
+  // that works in more browsers. "कैमरा" asks for the camera, "गैलरी" lets the reader pick a photo
+  // already taken with the phone's own camera app (works even where the camera won't open).
+  function picker(icon, text, camera) {
+    const input = h('input', { type: 'file', accept: 'image/*', class: 'fileinput' });
+    if (camera) input.setAttribute('capture', 'environment');
+    let opened = false;
+    input.addEventListener('click', () => {
+      opened = false;
+      const onHide = () => { if (document.visibilityState === 'hidden') opened = true; };
+      document.addEventListener('visibilitychange', onHide);
+      window.addEventListener('blur', () => { opened = true; }, { once: true });
+      setTimeout(() => {
+        document.removeEventListener('visibilitychange', onHide);
+        if (!opened && !input.files.length && camera)
+          toast('कैमरा नहीं खुला। फ़ोन के कैमरे से फोटो लेकर "गैलरी" से चुनें, या ऐप Chrome में खोलें।', 6000);
+      }, 4000);
+    });
+    input.addEventListener('change', async () => {
+      opened = true;
+      const files = [...(input.files || [])].slice(0, max - photos.length); input.value = '';
+      for (const f of files) {
+        try { photos.push(await compressImage(f)); } catch (e) { toast('फोटो नहीं ले पाए – दोबारा कोशिश करें'); }
+      }
+      draw();
+    });
+    if (!camera) input.setAttribute('multiple', '');
+    return h('label', { class: 'addph' }, input, h('span', null, icon), text);
+  }
+  const cam = picker('📷', 'कैमरा', true), gal = picker('🖼️', 'गैलरी', false);
   function draw() {
     list.innerHTML = '';
     photos.forEach((src, i) => {
@@ -310,10 +337,27 @@ function photoPicker(max = 3) {
       x.addEventListener('click', () => { photos.splice(i, 1); draw(); });
       list.append(h('div', { class: 'ph' }, h('img', { src }), x));
     });
-    if (photos.length < max) list.append(add);
+    if (photos.length < max) list.append(cam, gal);
   }
   draw();
-  return { el: h('div', null, list, file), photos };
+  return { el: h('div', null, list), photos };
+}
+
+/* Opened inside another app's built-in browser (WhatsApp, Telegram, Facebook, a phone browser shell…)?
+   Those often block the camera and location. */
+function inAppBrowser() {
+  const ua = navigator.userAgent || '';
+  return /; wv\)/.test(ua) || /FBAN|FBAV|Instagram|Line\/|Snapchat|Telegram|WhatsApp|GSA\//i.test(ua);
+}
+function chromeIntentUrl() {
+  return 'intent://' + location.host + location.pathname + location.search + '#Intent;scheme=https;package=com.android.chrome;end';
+}
+function browserWarning() {
+  if (!inAppBrowser()) return null;
+  const btn = h('a', { class: 'btn', href: chromeIntentUrl(), style: 'text-align:center;text-decoration:none;background:#C62828' }, 'Chrome में खोलें');
+  return h('div', { class: 'info err', style: 'margin-bottom:12px' },
+    h('b', { style: 'min-width:0' }, '⚠️ ऐप किसी दूसरे ऐप के अंदर खुला है।'),
+    h('div', null, 'यहाँ कैमरा और लोकेशन काम नहीं करते। नीचे बटन दबाकर Chrome में खोलें, फिर ⋮ → "Add to Home screen" करें।'), btn);
 }
 function compressImage(file, maxSide = 1280, quality = 0.7) {
   return new Promise((res, rej) => {
@@ -410,6 +454,7 @@ async function renderHome() {
   const failed = recs.filter(r => r.status === 'failed');
   $app.innerHTML = '';
   $app.append(
+    browserWarning(),
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('div', { style: 'flex:1' }, h('div', { class: 'muted' }, 'रीडर'), h('h2', null, auth.name)),
         h('div', { style: 'text-align:right' }, h('div', { class: 'muted' }, 'सूची में'), h('b', null, DATA.count.toLocaleString('en-IN')))),
@@ -897,7 +942,7 @@ function renderForm(type) {
     renderForm(type);
   });
 
-  $app.append(card, h('div', { class: 'bar' }, save));
+  $app.append(browserWarning(), card, h('div', { class: 'bar' }, save));
   gpsStart(gpsEl);
   setTimeout(() => { if (acc) acc.focus(); }, 50);
 }
