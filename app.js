@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '3.4.0';
+const APP_VERSION = '3.5.1';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -1066,22 +1066,34 @@ function drawProgress(f) {
   const filterText = [f.cats.length ? f.cats.join(', ') : 'सभी कैटेगरी', cutoff ? bi.reportDate + ' तक' : 'अभी तक'].join(' · ');
 
   const summary = [];
+  function pctBar(label, pc) {
+    return h('div', { style: 'margin-top:8px' },
+      h('div', { class: 'row' }, h('span', { style: 'flex:1;font-size:14px' }, label), h('b', { style: `font-size:18px;color:${colorFor(pc)}` }, pc + '%')),
+      h('div', { class: 'progress', style: 'margin-top:4px' }, h('div', { style: `width:${pc}%;background:${colorFor(pc)}` })));
+  }
   function block(title, myBilled, myMob, myOth) {
-    const notGot = myBilled.filter(b => b.status !== 'got');
+    const notFilled = myBilled.filter(b => b.status === 'none');           // bill made, no mobile form at all
+    const notGot = myBilled.filter(b => b.status !== 'got');               // bill made, no number yet (no form, or form without number)
+    const billedGot = myBilled.filter(b => b.status === 'got').length;      // bill made, number collected
+    const billedForm = myBilled.length - notFilled.length;                  // bill made, form filled (number or not)
     const got = myMob.filter(e => e.num), dups = myMob.filter(e => e.dup);
-    const p = pctOf(myBilled.length - notGot.length, myBilled.length);
+    const pGot = pctOf(billedGot, myBilled.length), pForm = pctOf(billedForm, myBilled.length);
     const ofForm = {}; FORMS.forEach(x => { if (x.type !== 'mobile') ofForm[x.type] = myOth.filter(e => e.form === x.type).length; });
+    const has = bi.loaded && myBilled.length;
     summary.push({ title, billed: bi.loaded ? myBilled.length : '', forms: myMob.length, got: got.length,
-      notGot: bi.loaded ? notGot.length : '', pct: bi.loaded && myBilled.length ? p + '%' : '', dups: dups.length, ofForm });
+      notGot: bi.loaded ? notGot.length : '', notFilled: bi.loaded ? notFilled.length : '', pForm: has ? pForm + '%' : '', pGot: has ? pGot + '%' : '', dups: dups.length, ofForm });
     const T = what => `${title} – ${what} (${filterText})`;
     const forms = FORMS.filter(x => x.type !== 'mobile').map(x => [x, myOth.filter(e => e.form === x.type)]).filter(x => x[1].length);
     return h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h2', { style: 'flex:1;margin:0' }, title), myBilled.length ? h('b', { style: `font-size:20px;color:${colorFor(p)}` }, p + '%') : null),
-      myBilled.length ? h('div', { class: 'progress' }, h('div', { style: `width:${p}%;background:${colorFor(p)}` })) : null,
+      h('h2', { style: 'margin:0' }, title),
+      has ? pctBar('📝 फॉर्म भरा % (बिल वाले खाते जिनका फॉर्म भरा ÷ कुल बिल)', pForm) : null,
+      has ? pctBar('✅ नंबर मिला % (बिल वाले खाते जिनका नंबर मिला ÷ कुल बिल)', pGot) : null,
+      h('div', { style: 'height:8px' }),
       numRow('🧾 बिल बने (बिल्ड रिपोर्ट के अनुसार)', bi.loaded ? myBilled : null, T('बिल बने'), 'billed'),
       numRow('📝 मोबाइल नंबर फॉर्म भरे', myMob, T('मोबाइल फॉर्म भरे'), 'entry'),
       numRow('✅ मोबाइल नंबर मिले', got, T('मोबाइल नंबर मिले'), 'entry', 'var(--green)'),
       numRow('🔴 बिल बने पर मोबाइल नंबर नहीं मिला', bi.loaded ? notGot : null, T('बिल बने पर नंबर नहीं मिला'), 'billed', 'var(--red)', true),
+      numRow('🔴 बिल बना पर मोबाइल फॉर्म नहीं भरा', bi.loaded ? notFilled : null, T('बिल बना पर फॉर्म नहीं भरा'), 'billed', 'var(--red)', true),
       dups.length ? numRow('⚠️ संभावित डुप्लीकेट एंट्री', dups, T('संभावित डुप्लीकेट'), 'entry', 'var(--amber)') : null,
       forms.length ? h('div', { class: 'muted', style: 'margin:10px 0 2px;font-weight:600' }, 'अन्य फॉर्म') : null,
       forms.map(([x, list]) => numRow(x.ico + ' ' + x.name, list, T(x.name), 'entry')));
@@ -1092,7 +1104,7 @@ function drawProgress(f) {
   const list = (f.reader ? [f.reader] : R.readers).map(name => ({
     name, b: billed.filter(x => x.reader === name), m: mob.filter(e => e.by === name), o: oth.filter(e => e.by === name)
   })).filter(x => x.b.length || x.m.length || x.o.length)
-    .sort((a, b) => b.b.filter(x => x.status !== 'got').length - a.b.filter(x => x.status !== 'got').length || b.b.length - a.b.length);
+    .sort((a, b) => b.b.filter(x => x.status === 'none').length - a.b.filter(x => x.status === 'none').length || b.b.length - a.b.length);
   if (!list.length) $app.append(h('div', { class: 'card muted' }, 'इस फ़िल्टर में कोई डेटा नहीं।'));
   list.forEach(x => $app.append(block(x.name, x.b, x.m, x.o)));
   const sumPdf = h('button', { class: 'btn', style: 'background:#0B3D2E' }, '📄 सारांश रिपोर्ट PDF');
@@ -1102,7 +1114,7 @@ function drawProgress(f) {
   sumXls.addEventListener('click', () => { const t = summaryTable(summary); downloadExcel(sumTitle, t.head, t.rows); });
   $app.insertBefore(h('div', { class: 'card' }, h('h2', null, '📄 सारांश रिपोर्ट'),
     h('p', { class: 'muted', style: 'margin:0' }, 'इस स्क्रीन पर जो दिख रहा है (चुनी गई तारीख, कैटेगरी, रीडर) वही एक तालिका में।'), sumPdf, sumXls), $app.children[3] || null);
-  $app.append(h('p', { class: 'muted' }, 'किसी भी नीले अंक पर टैप करें – वही सूची Excel या PDF में डाउनलोड होगी। "बिल बने पर नंबर नहीं मिला" = रीडर के बिल वाले खाते जिनका नंबर अभी तक किसी ने दर्ज नहीं किया।'));
+  $app.append(h('p', { class: 'muted' }, 'किसी भी नीले अंक पर टैप करें – वही सूची Excel या PDF में डाउनलोड होगी। "बिल बना पर फॉर्म नहीं भरा" = रीडर के बिल वाले खाते जिनका मोबाइल फॉर्म अभी तक किसी ने नहीं भरा। "मोबाइल फॉर्म भरे" और "नंबर मिले" = रीडर ने खुद भरे।'));
   const again = h('button', { class: 'btn light' }, '🔄 फिर से लोड करें');
   again.addEventListener('click', renderProgress);
   $app.append(again, signature());
@@ -1198,8 +1210,8 @@ function pdfCell(x) {
 }
 function summaryTable(summary) {
   const used = FORMS.filter(x => x.type !== 'mobile' && summary.some(s => s.ofForm[x.type]));
-  const head = ['', 'बिल बने', 'मोबाइल फॉर्म भरे', 'मोबाइल नंबर मिले', 'बिल बने पर नंबर नहीं मिला', 'प्रगति %', 'संभावित डुप्लीकेट'].concat(used.map(x => x.name));
-  const rows = summary.map(s => [s.title, s.billed, s.forms, s.got, s.notGot, s.pct, s.dups].concat(used.map(x => s.ofForm[x.type] || 0)));
+  const head = ['', 'बिल बने', 'मोबाइल फॉर्म भरे', 'मोबाइल नंबर मिले', 'बिल बने पर नंबर नहीं मिला', 'बिल बना पर फॉर्म नहीं भरा', 'फॉर्म भरा %', 'नंबर मिला %', 'संभावित डुप्लीकेट'].concat(used.map(x => x.name));
+  const rows = summary.map(s => [s.title, s.billed, s.forms, s.got, s.notGot, s.notFilled, s.pForm, s.pGot, s.dups].concat(used.map(x => s.ofForm[x.type] || 0)));
   return { head, rows };
 }
 function summaryPdf(title, summary, bi) {
@@ -1211,10 +1223,10 @@ th,td{border:1px solid #999;padding:5px 6px;text-align:right}th{background:#dfe7
 tr.total td{font-weight:700;background:#f3f6fa}td.hl{background:#fdecea;color:#C62828;font-weight:700}th.hl{background:#f8c9c4}
 tr{page-break-inside:avoid}thead{display:table-header-group}.foot{margin-top:10px;font-size:10px;color:#777}</style></head>
 <body><h1>${esc(title)}</h1><p>बिल्ड रिपोर्ट: ${esc(bi.reportDate ? bi.reportDate + ' तक का डेटा' : '—')} · बनाया: ${esc(REPORT.d.generatedAt)}</p>
-<table><thead><tr>${t.head.map((x, i) => '<th' + (i === 4 ? ' class="hl"' : '') + '>' + esc(x) + '</th>').join('')}</tr></thead><tbody>
-${t.rows.map((r, j) => '<tr' + (j === 0 && summary[0].title === 'पूरा उपखण्ड' ? ' class="total"' : '') + '>' + r.map((x, i) => '<td' + (i === 4 ? ' class="hl"' : '') + '>' + esc(x) + '</td>').join('') + '</tr>').join('')}
+<table><thead><tr>${t.head.map((x, i) => '<th' + (i === 4 || i === 5 ? ' class="hl"' : '') + '>' + esc(x) + '</th>').join('')}</tr></thead><tbody>
+${t.rows.map((r, j) => '<tr' + (j === 0 && summary[0].title === 'पूरा उपखण्ड' ? ' class="total"' : '') + '>' + r.map((x, i) => '<td' + (i === 4 || i === 5 ? ' class="hl"' : '') + '>' + esc(x) + '</td>').join('') + '</tr>').join('')}
 </tbody></table>
-<div class="foot">"बिल बने पर नंबर नहीं मिला" = रीडर के बिल वाले खाते जिनका मोबाइल नंबर अभी तक किसी ने दर्ज नहीं किया। "मोबाइल नंबर मिले" = रीडर ने खुद दर्ज किए। · Meter reader kuthond v${APP_VERSION} · Developed by Nikhil Jindal</div>
+<div class="foot">"बिल बने पर नंबर नहीं मिला" = रीडर के बिल वाले खाते जिनका नंबर अभी तक नहीं मिला (फॉर्म नहीं भरा, या भरा पर नंबर नहीं मिला)। "बिल बना पर फॉर्म नहीं भरा" = रीडर के बिल वाले खाते जिनका मोबाइल फॉर्म अभी तक किसी ने नहीं भरा। फॉर्म भरा % = बिल वाले खाते जिनका फॉर्म भरा ÷ कुल बिल। नंबर मिला % = बिल वाले खाते जिनका नंबर मिला ÷ कुल बिल। "मोबाइल फॉर्म भरे" और "मोबाइल नंबर मिले" = रीडर ने खुद भरे। · Meter reader kuthond v${APP_VERSION} · Developed by Nikhil Jindal</div>
 <script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`;
   const w = window.open('', '_blank');
   if (w) { w.document.open(); w.document.write(html); w.document.close(); }
