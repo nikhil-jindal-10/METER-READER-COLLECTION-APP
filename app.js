@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.2.1';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -931,155 +931,184 @@ async function renderProgress() {
   if (currentView !== 'progress') return;
   if (!d.ok) { wait.textContent = '❌ ' + (d.error === 'unknown action' ? 'सर्वर (Code.gs) पुराना है – नया Code.gs डिप्लॉय करें।' : (d.error || 'त्रुटि')); return; }
   REPORT = prepareReport(d);
-  drawProgress({ cat: '', reader: '' });
+  drawProgress({ cats: [], reader: '', upto: REPORT.cutoff ? 'report' : 'now' });
 }
 
-/* turn the server's report into account rows the screen can filter */
+/* dd/mm/yyyy -> yyyy-mm-dd */
+function isoOf(dmy) { const m = String(dmy || '').match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : ''; }
+
 function prepareReport(d) {
-  const rows = [];
-  const seen = new Set();
-  const master = {};
-  const catOf = (billedCat, acct) => {
-    if (billedCat) return billedCat;
-    const c = lookup(acct);
-    return c && c.tariff ? c.tariff : 'अज्ञात';
+  const cache = {};
+  const info = acct => { if (!(acct in cache)) { const c = acct ? lookup(acct) : null; cache[acct] = c; } return cache[acct]; };
+  const billed = d.billed.map(([acct, readerName, readerId, cat, name, village, date]) => {
+    const c = (!name || !village || !cat) ? info(acct) : null;
+    return { acct, reader: readerName || (readerId ? readerId + ' (अज्ञात ID)' : 'अज्ञात'), cat: cat || (c && c.tariff) || 'अज्ञात',
+      name: name || (c ? c.name : ''), village: village || (c ? c.village : ''), date };
+  });
+  const catByAcct = {}; billed.forEach(b => { catByAcct[b.acct] = b.cat; });
+  const catOf = acct => catByAcct[acct] || ((info(acct) || {}).tariff) || 'अज्ञात';
+  const entry = (form, acct, by, at, dup, num, result, nm) => {
+    const c = info(acct);
+    return { form, acct, by, at, day: String(at).slice(0, 10), dup, num: num || '', result: result || '',
+      cat: acct ? catOf(acct) : '', name: nm || (c ? c.name : ''), village: c ? c.village : '' };
   };
-  d.billed.forEach(b => {
-    const [acct, readerName, readerId, cat, name, village, date] = b;
-    seen.add(acct);
-    const m = d.mobile[acct];
-    const c = (!name || !village) ? lookup(acct) : null;
-    rows.push({ acct, billed: true, reader: readerName || (readerId ? readerId + ' (अज्ञात ID)' : 'अज्ञात'), cat: catOf(cat, acct),
-      name: name || (c ? c.name : ''), village: village || (c ? c.village : ''), date,
-      status: !m ? 'none' : (m[0] ? 'got' : 'nonum'), mobile: m ? m[0] : '', result: m ? m[1] : '', by: m ? m[2] : '', at: m ? m[3] : '' });
-  });
-  Object.keys(d.mobile).forEach(acct => {
-    if (seen.has(acct)) return;
-    const m = d.mobile[acct], c = lookup(acct);
-    rows.push({ acct, billed: false, reader: m[2], cat: catOf('', acct), name: c ? c.name : '', village: c ? c.village : '', date: '',
-      status: m[0] ? 'got' : 'nonum', mobile: m[0], result: m[1], by: m[2], at: m[3] });
-  });
-  const catByAcct = {}; rows.forEach(r => { catByAcct[r.acct] = r.cat; });
-  // every mobile form entry (who filled it, number or not, possible duplicate)
-  const mob = (d.mobileList || []).map(([acct, by, num, at, dup]) => ({ acct, by, num, at, dup, cat: catByAcct[acct] || catOf('', acct) }));
-  const cats = [...new Set(rows.map(r => r.cat).concat(mob.map(x => x.cat)))].sort();
-  const readers = [...new Set(rows.filter(r => r.billed).map(r => r.reader).concat(Object.keys(d.counts)))].sort();
-  return { d, rows, mob, cats, readers };
+  const mob = (d.mobileList || []).map(([acct, by, num, at, dup, result]) => entry('mobile', acct, by, at, dup, num, result));
+  const oth = (d.otherList || []).map(([t, acct, by, at, dup, nm]) => entry(t, acct, by, at, dup, '', '', nm));
+  const cats = [...new Set(billed.map(b => b.cat).concat(mob.map(x => x.cat)).filter(Boolean))].sort();
+  const readers = [...new Set(billed.map(b => b.reader).concat(mob.map(x => x.by), oth.map(x => x.by)))].filter(Boolean).sort();
+  return { d, billed, mob, oth, cats, readers, cutoff: isoOf(d.billedInfo.reportDate) };
 }
 
 const STATUS_TXT = { got: 'नंबर मिला', nonum: 'एंट्री हुई, नंबर नहीं मिला', none: 'मोबाइल एंट्री नहीं हुई' };
 function pctOf(a, b) { return b ? Math.round(a * 100 / b) : 0; }
 function colorFor(p) { return p >= 80 ? 'var(--green)' : p >= 40 ? '#F9A825' : 'var(--red)'; }
+function fname(t) { const x = FORMS.find(y => y.type === t); return x ? x.name : t; }
 
 function drawProgress(f) {
-  const { d, rows, mob, cats, readers } = REPORT;
+  const R = REPORT, d = R.d, bi = d.billedInfo;
   $app.innerHTML = '';
-  const bi = d.billedInfo;
+  const cutoff = f.upto === 'report' && R.cutoff ? R.cutoff : '';
+  const inCat = c => !f.cats.length || f.cats.includes(c);
+  const inTime = e => !cutoff || e.day <= cutoff;
 
-  // 1. till what date the billed report is
+  // entries in view (time + category)
+  const mob = R.mob.filter(e => inTime(e) && inCat(e.cat));
+  const oth = R.oth.filter(e => inTime(e) && (!f.cats.length || (e.cat && inCat(e.cat))));
+  const later = R.mob.concat(R.oth).filter(e => cutoff && e.day > cutoff).length;
+  // account status from the entries in view: number got > entry without number > nothing
+  const best = {};
+  R.mob.filter(inTime).forEach(e => {
+    const b = best[e.acct];
+    if (!b || (e.num && !b.num) || (!!e.num === !!b.num && e.at > b.at)) best[e.acct] = e;
+  });
+  const billed = R.billed.filter(b => inCat(b.cat)).map(b => {
+    const e = best[b.acct];
+    return Object.assign({}, b, { status: !e ? 'none' : (e.num ? 'got' : 'nonum'), mobile: e ? e.num : '', result: e ? e.result : '', by: e ? e.by : '', at: e ? e.at : '' });
+  });
+
+  // 1. till what date
   $app.append(h('div', { class: 'card', style: 'background:#0B3D2E;color:#fff;border:0' },
     h('div', { style: 'font-size:14px;opacity:.85' }, 'बिल्ड रिपोर्ट'),
     h('div', { style: 'font-size:22px;font-weight:700' }, bi.reportDate ? bi.reportDate + ' तक का डेटा' : (bi.loaded ? 'तारीख उपलब्ध नहीं' : 'अभी नहीं आई')),
-    h('div', { style: 'font-size:12px;opacity:.75;margin-top:4px' }, 'अपडेट: ' + d.generatedAt + (bi.lastImport ? ' · ' + bi.lastImport : ''))));
+    h('div', { style: 'font-size:12px;opacity:.75;margin-top:4px' }, 'अपडेट: ' + d.generatedAt)));
 
-  // filters
-  const selCat = h('select', null, h('option', { value: '' }, 'सभी सप्लाई कैटेगरी'), cats.map(c => h('option', { value: c, selected: c === f.cat }, c)));
-  const selRd = h('select', null, h('option', { value: '' }, 'सभी मीटर रीडर'), readers.map(r => h('option', { value: r, selected: r === f.reader }, r)));
-  selCat.addEventListener('change', () => drawProgress({ cat: selCat.value, reader: selRd.value }));
-  selRd.addEventListener('change', () => drawProgress({ cat: selCat.value, reader: selRd.value }));
-  $app.append(h('div', { class: 'card' }, question('सप्लाई कैटेगरी', false, selCat), question('मीटर रीडर', false, selRd)));
+  // 2. which entries are counted
+  if (R.cutoff) {
+    const upto = chips([['report', `${bi.reportDate} तक (रिपोर्ट के बराबर)`], ['now', 'अभी तक (आज सहित)']], { onChange: v => drawProgress(Object.assign({}, f, { upto: v })) });
+    upto.set(f.upto);
+    $app.append(h('div', { class: 'card' }, question('ऐप की एंट्री कब तक की गिनें', false, upto.el),
+      cutoff ? h('div', { class: 'info warn', style: 'margin-top:8px' }, later ? `${bi.reportDate} के बाद की ${later} एंट्री इस गिनती में शामिल नहीं हैं, ताकि बिल और एंट्री एक ही तारीख तक की हों।` : `सभी एंट्री ${bi.reportDate} तक की हैं।`) : null));
+  }
 
-  const inCat = c => !f.cat || c === f.cat;
-  const billedRows = rows.filter(r => r.billed && inCat(r.cat));
-  const mobF = mob.filter(x => inCat(x.cat));
-  const fname = t => { const x = FORMS.find(y => y.type === t); return x ? x.ico + ' ' + x.name : t; };
+  // 3. filters: supply category (several) + reader
+  const catWrap = h('div', { class: 'chips' });
+  const allBtn = h('button', { type: 'button', class: 'chip' + (f.cats.length ? '' : ' on') }, 'सभी');
+  allBtn.addEventListener('click', () => drawProgress(Object.assign({}, f, { cats: [] })));
+  catWrap.append(allBtn);
+  R.cats.forEach(c => {
+    const b = h('button', { type: 'button', class: 'chip' + (f.cats.includes(c) ? ' on' : '') }, c);
+    b.addEventListener('click', () => {
+      const set = f.cats.includes(c) ? f.cats.filter(x => x !== c) : f.cats.concat(c);
+      drawProgress(Object.assign({}, f, { cats: set }));
+    });
+    catWrap.append(b);
+  });
+  const selRd = h('select', null, h('option', { value: '' }, 'सभी मीटर रीडर'), R.readers.map(r => h('option', { value: r, selected: r === f.reader }, r)));
+  selRd.addEventListener('change', () => drawProgress(Object.assign({}, f, { reader: selRd.value })));
+  $app.append(h('div', { class: 'card' }, question('सप्लाई कैटेगरी (एक या ज़्यादा चुनें)', false, catWrap), question('मीटर रीडर', false, selRd)));
 
-  function block(title, billedN, forms, got, others, dups, notGot) {
-    const p = pctOf(billedN - notGot, billedN);
+  const filterText = [f.cats.length ? f.cats.join(', ') : 'सभी कैटेगरी', cutoff ? bi.reportDate + ' तक' : 'अभी तक'].join(' · ');
+
+  function block(title, myBilled, myMob, myOth) {
+    const notGot = myBilled.filter(b => b.status !== 'got');
+    const got = myMob.filter(e => e.num), dups = myMob.filter(e => e.dup);
+    const p = pctOf(myBilled.length - notGot.length, myBilled.length);
+    const T = what => `${title} – ${what} (${filterText})`;
+    const forms = FORMS.filter(x => x.type !== 'mobile').map(x => [x, myOth.filter(e => e.form === x.type)]).filter(x => x[1].length);
     return h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h2', { style: 'flex:1;margin:0' }, title), billedN ? h('b', { style: `font-size:20px;color:${colorFor(p)}` }, p + '%') : null),
-      billedN ? h('div', { class: 'progress' }, h('div', { style: `width:${p}%;background:${colorFor(p)}` })) : null,
-      statRow('🧾 बिल बने (बिल्ड रिपोर्ट के अनुसार)', bi.loaded ? billedN : '—'),
-      statRow('📝 मोबाइल नंबर फॉर्म भरे', forms),
-      statRow('✅ मोबाइल नंबर मिले', got, 'var(--green)'),
-      statRow('🔴 बिल बने पर मोबाइल नंबर नहीं मिला', bi.loaded ? notGot : '—', 'var(--red)'),
-      dups ? statRow('⚠️ संभावित डुप्लीकेट एंट्री', dups, 'var(--amber)') : null,
-      others.length ? h('div', { class: 'muted', style: 'margin:10px 0 2px;font-weight:600' }, 'अन्य फॉर्म') : null,
-      others.map(([t, n]) => statRow(fname(t), n)));
-  }
-  const otherForms = names => FORMS.filter(x => x.type !== 'mobile').map(x => [x.type, names.reduce((a, n) => a + (((d.counts[n] || {})[x.type] || [0])[0]), 0)]).filter(x => x[1]);
-
-  // 2. whole subdivision (or the chosen reader)
-  if (!f.reader) {
-    const got = mobF.filter(x => x.num).length;
-    $app.append(block('पूरा उपखण्ड', billedRows.length, mobF.length, got, otherForms(Object.keys(d.counts)), mobF.filter(x => x.dup).length,
-      billedRows.filter(r => r.status !== 'got').length));
+      h('div', { class: 'row' }, h('h2', { style: 'flex:1;margin:0' }, title), myBilled.length ? h('b', { style: `font-size:20px;color:${colorFor(p)}` }, p + '%') : null),
+      myBilled.length ? h('div', { class: 'progress' }, h('div', { style: `width:${p}%;background:${colorFor(p)}` })) : null,
+      numRow('🧾 बिल बने (बिल्ड रिपोर्ट के अनुसार)', bi.loaded ? myBilled : null, T('बिल बने'), 'billed'),
+      numRow('📝 मोबाइल नंबर फॉर्म भरे', myMob, T('मोबाइल फॉर्म भरे'), 'entry'),
+      numRow('✅ मोबाइल नंबर मिले', got, T('मोबाइल नंबर मिले'), 'entry', 'var(--green)'),
+      numRow('🔴 बिल बने पर मोबाइल नंबर नहीं मिला', bi.loaded ? notGot : null, T('बिल बने पर नंबर नहीं मिला'), 'billed', 'var(--red)'),
+      dups.length ? numRow('⚠️ संभावित डुप्लीकेट एंट्री', dups, T('संभावित डुप्लीकेट'), 'entry', 'var(--amber)') : null,
+      forms.length ? h('div', { class: 'muted', style: 'margin:10px 0 2px;font-weight:600' }, 'अन्य फॉर्म') : null,
+      forms.map(([x, list]) => numRow(x.ico + ' ' + x.name, list, T(x.name), 'entry')));
   }
 
-  // 3. meter reader wise
+  if (!f.reader) $app.append(block('पूरा उपखण्ड', billed, mob, oth));
   $app.append(h('h2', { style: 'margin:16px 4px 8px' }, 'मीटर रीडर वार'));
-  const list = (f.reader ? [f.reader] : readers).map(name => {
-    const myBilled = billedRows.filter(r => r.reader === name);
-    const mine = mobF.filter(x => x.by === name);
-    return { name, billedN: myBilled.length, notGot: myBilled.filter(r => r.status !== 'got').length,
-      forms: mine.length, got: mine.filter(x => x.num).length, dups: mine.filter(x => x.dup).length, others: otherForms([name]) };
-  }).filter(x => x.billedN || x.forms || x.others.length)
-    .sort((a, b) => b.notGot - a.notGot || b.billedN - a.billedN);
+  const list = (f.reader ? [f.reader] : R.readers).map(name => ({
+    name, b: billed.filter(x => x.reader === name), m: mob.filter(e => e.by === name), o: oth.filter(e => e.by === name)
+  })).filter(x => x.b.length || x.m.length || x.o.length)
+    .sort((a, b) => b.b.filter(x => x.status !== 'got').length - a.b.filter(x => x.status !== 'got').length || b.b.length - a.b.length);
   if (!list.length) $app.append(h('div', { class: 'card muted' }, 'इस फ़िल्टर में कोई डेटा नहीं।'));
-  list.forEach(x => $app.append(block(x.name, x.billedN, x.forms, x.got, x.others, x.dups, x.notGot)));
-  $app.append(h('p', { class: 'muted' }, '"बिल बने पर नंबर नहीं मिला" = रीडर के बिल वाले खाते जिनका मोबाइल नंबर अभी तक किसी ने दर्ज नहीं किया। "नंबर मिले" = रीडर ने खुद जितने नंबर दर्ज किए।'));
-
-  // downloads (account-wise)
-  const selSt = h('select', null, h('option', { value: '' }, 'सभी खाते'), h('option', { value: 'got' }, 'नंबर मिला'),
-    h('option', { value: 'nonum' }, 'एंट्री हुई, नंबर नहीं'), h('option', { value: 'none' }, 'मोबाइल एंट्री नहीं हुई'));
-  const xBtn = h('button', { class: 'btn', style: 'margin-top:8px' }, '⬇️ Excel डाउनलोड');
-  const pBtn = h('button', { class: 'btn gray' }, '⬇️ PDF डाउनलोड');
-  const listRows = () => rows.filter(r => inCat(r.cat) && (!f.reader || r.reader === f.reader) && (!selSt.value || r.status === selSt.value));
-  xBtn.addEventListener('click', () => downloadExcel(listRows(), f, selSt));
-  pBtn.addEventListener('click', () => downloadPdf(listRows(), f, selSt));
-  $app.append(h('div', { class: 'card' }, h('h2', null, '⬇️ खाते वार सूची'),
-    h('p', { class: 'muted', style: 'margin:0' }, 'ऊपर चुनी गई कैटेगरी और रीडर के अनुसार।'),
-    question('किन खातों की सूची', false, selSt), xBtn, pBtn));
-
+  list.forEach(x => $app.append(block(x.name, x.b, x.m, x.o)));
+  $app.append(h('p', { class: 'muted' }, 'किसी भी नीले अंक पर टैप करें – वही सूची Excel या PDF में डाउनलोड होगी। "बिल बने पर नंबर नहीं मिला" = रीडर के बिल वाले खाते जिनका नंबर अभी तक किसी ने दर्ज नहीं किया।'));
   const again = h('button', { class: 'btn light' }, '🔄 फिर से लोड करें');
   again.addEventListener('click', renderProgress);
   $app.append(again, signature());
 }
+
+/* a count you can tap → download that list */
+function numRow(label, list, title, kind, color) {
+  if (list == null) return statRow(label, '—');
+  const n = list.length;
+  const v = h('button', { type: 'button', class: 'numlink', style: color ? `color:${color}` : '' }, n.toLocaleString('en-IN'));
+  v.addEventListener('click', ev => { ev.stopPropagation(); if (!n) return toast('सूची खाली है'); listSheet(title, kind, list); });
+  return h('div', { class: 'stat' }, h('span', null, label), v);
+}
 function statRow(label, val, color) { return h('div', { class: 'stat' }, h('span', null, label), h('b', { style: color ? `color:${color}` : '' }, val)); }
 
+const HEAD_BILLED = ['क्र.', 'खाता संख्या', 'उपभोक्ता का नाम', 'गाँव/क्षेत्र', 'सप्लाई कैटेगरी', 'बिल बनाने वाला रीडर', 'बिल तारीख', 'स्थिति', 'मोबाइल नंबर', 'परिणाम', 'एंट्री करने वाला', 'एंट्री समय'];
+const HEAD_ENTRY = ['क्र.', 'खाता संख्या', 'उपभोक्ता का नाम', 'गाँव/क्षेत्र', 'सप्लाई कैटेगरी', 'फॉर्म', 'एंट्री करने वाला', 'एंट्री समय', 'मोबाइल नंबर', 'परिणाम', 'संभावित डुप्लीकेट'];
+function listRows(kind, list) {
+  return kind === 'billed'
+    ? list.map((r, i) => [i + 1, r.acct, r.name, r.village, r.cat, r.reader, r.date, STATUS_TXT[r.status], r.mobile, r.result, r.by, r.at])
+    : list.map((e, i) => [i + 1, e.acct, e.name, e.village, e.cat, fname(e.form), e.by, e.at, e.num, e.result, e.dup ? 'हाँ' : '']);
+}
+function listSheet(title, kind, list) {
+  const head = kind === 'billed' ? HEAD_BILLED : HEAD_ENTRY;
+  const rows = listRows(kind, list);
+  const x = h('button', { class: 'btn' }, '⬇️ Excel डाउनलोड');
+  const p = h('button', { class: 'btn gray' }, '⬇️ PDF डाउनलोड');
+  const c = h('button', { class: 'btn light' }, 'बंद करें');
+  const preview = h('div', { class: 'muted', style: 'max-height:160px;overflow:auto;margin-top:8px;font-size:13px' },
+    rows.slice(0, 8).map(r => h('div', null, r[1] + ' · ' + (r[2] || '') + (kind === 'billed' ? ' · ' + r[7] : ' · ' + (r[8] || r[9] || r[5])))),
+    rows.length > 8 ? h('div', null, `… और ${rows.length - 8}`) : null);
+  const box = h('div', { class: 'modal' }, h('div', { class: 'sheet' }, h('h2', null, title), h('div', null, `${rows.length.toLocaleString('en-IN')} पंक्तियाँ`), preview, x, p, c));
+  x.addEventListener('click', () => downloadExcel(title, head, rows));
+  p.addEventListener('click', () => downloadPdf(title, head, rows));
+  c.addEventListener('click', () => box.remove());
+  box.addEventListener('click', e => { if (e.target === box) box.remove(); });
+  document.body.append(box);
+}
+
 /* ---------- downloads ---------- */
-const DL_HEAD = ['क्र.', 'खाता संख्या', 'उपभोक्ता का नाम', 'गाँव/क्षेत्र', 'सप्लाई कैटेगरी', 'बिल बनाने वाला रीडर', 'बिल', 'स्थिति', 'मोबाइल नंबर', 'परिणाम', 'एंट्री करने वाला', 'एंट्री समय'];
-function dlRows(list) {
-  return list.map((r, i) => [i + 1, r.acct, r.name, r.village, r.cat, r.billed ? r.reader : '', r.billed ? 'हाँ' : 'नहीं', STATUS_TXT[r.status], r.mobile, r.result, r.by, r.at]);
-}
-function dlTitle(f, selSt) {
-  return ['मोबाइल नंबर स्थिति', f.cat || 'सभी कैटेगरी', f.reader || 'सभी रीडर', selSt.value ? STATUS_TXT[selSt.value] : 'सभी खाते'].join(' – ');
-}
 function loadScript(src) {
   return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = rej; document.head.append(sc); });
 }
-async function downloadExcel(list, f, selSt) {
-  if (!list.length) return toast('सूची खाली है');
+function fileSafe(t) { return String(t).replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').replace(/^_|_$/g, '').slice(0, 60); }
+async function downloadExcel(title, head, rows) {
   toast('Excel बन रही है…');
   try {
     if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
-    const ws = XLSX.utils.aoa_to_sheet([[dlTitle(f, selSt) + ' (' + REPORT.d.generatedAt + ')'], DL_HEAD].concat(dlRows(list)));
-    ws['!cols'] = [6, 13, 24, 18, 16, 18, 6, 22, 13, 16, 16, 18].map(w => ({ wch: w }));
-    for (let i = 0; i < list.length; i++) { const cell = ws[XLSX.utils.encode_cell({ r: i + 2, c: 1 })]; if (cell) { cell.t = 's'; cell.z = '@'; } }
-    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'खाते');
-    XLSX.writeFile(wb, `mobile_status_${todayStr()}.xlsx`);
+    const ws = XLSX.utils.aoa_to_sheet([[title + ' · ' + REPORT.d.generatedAt], head].concat(rows));
+    ws['!cols'] = head.map((x, i) => ({ wch: i === 0 ? 6 : (i === 2 ? 24 : 16) }));
+    for (let i = 0; i < rows.length; i++) { const cell = ws[XLSX.utils.encode_cell({ r: i + 2, c: 1 })]; if (cell) { cell.t = 's'; cell.z = '@'; } }
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'सूची');
+    XLSX.writeFile(wb, fileSafe(title) + '_' + todayStr() + '.xlsx');
   } catch (e) { toast('Excel नहीं बन पाई – इंटरनेट जाँचें'); }
 }
-function downloadPdf(list, f, selSt) {
-  if (!list.length) return toast('सूची खाली है');
-  const title = dlTitle(f, selSt);
+function downloadPdf(title, head, rows) {
   const html = `<!DOCTYPE html><html lang="hi"><head><meta charset="utf-8"><title>${esc(title)}</title>
 <style>@page{size:A4 landscape;margin:10mm}body{font-family:"Noto Sans Devanagari","Nirmala UI",Arial,sans-serif;font-size:10px}
 h1{font-size:14px;margin:0 0 4px}p{margin:0 0 8px;color:#555}table{border-collapse:collapse;width:100%}
 th,td{border:1px solid #999;padding:3px 4px;text-align:left}th{background:#dfe7f2}tr{page-break-inside:avoid}thead{display:table-header-group}</style></head>
-<body><h1>${esc(title)}</h1><p>Meter reader kuthond · ${esc(REPORT.d.generatedAt)} · ${list.length} खाते</p>
-<table><thead><tr>${DL_HEAD.map(x => '<th>' + esc(x) + '</th>').join('')}</tr></thead><tbody>
-${dlRows(list).map(r => '<tr>' + r.map(x => '<td>' + esc(x) + '</td>').join('') + '</tr>').join('')}
+<body><h1>${esc(title)}</h1><p>Meter reader kuthond · ${esc(REPORT.d.generatedAt)} · ${rows.length} पंक्तियाँ</p>
+<table><thead><tr>${head.map(x => '<th>' + esc(x) + '</th>').join('')}</tr></thead><tbody>
+${rows.map(r => '<tr>' + r.map(x => '<td>' + esc(x) + '</td>').join('') + '</tr>').join('')}
 </tbody></table><script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`;
   const w = window.open('', '_blank');
   if (w) { w.document.open(); w.document.write(html); w.document.close(); }
