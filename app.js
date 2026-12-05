@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '3.5.1';
+const APP_VERSION = '3.6.0';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -263,10 +263,10 @@ function question(label, required, ...content) {
 }
 function errLine() { return h('div', { class: 'err-text' }); }
 
-function consumerCard(c, { showTariff, showMeter } = {}) {
+function consumerCard(c, { showTariff, showMeter, hideOldMobile } = {}) {
   const rows = [
     ['नाम', c.name], ['पिता/पति', c.father], ['पता', c.address], ['गाँव', c.village],
-    ['पुराना मोबाइल', c.oldMobile || '—'], ['उपखंड', c.sdo], ['कनेक्शन', c.status]
+    ...(hideOldMobile ? [] : [['पुराना मोबाइल', c.oldMobile || '—']]), ['उपखंड', c.sdo], ['कनेक्शन', c.status]
   ];
   if (showTariff) rows.push(['टैरिफ कोड', c.tariff || '—'], ['भार (kW)', c.load || '—']);
   if (showTariff || showMeter) rows.push(['मीटर नं.', c.meter || '—']);
@@ -287,7 +287,7 @@ function accountField({ label = 'खाता संख्या (Account No.)',
     state.blocked = formType ? blockedMsg(formType, state.acct) : '';
     out.innerHTML = ''; err.textContent = '';
     if (state.blocked) out.append(h('div', { class: 'info err' }, state.blocked));
-    if (state.consumer) out.append(consumerCard(state.consumer, { showTariff, showMeter }));
+    if (state.consumer) out.append(consumerCard(state.consumer, { showTariff, showMeter, hideOldMobile: formType === 'mobile' }));
     else if (v.length >= 5) out.append(h('div', { class: 'info warn' }, '⚠️ यह खाता संख्या सूची में नहीं मिली। नंबर दोबारा जाँचें। फिर भी आगे बढ़ सकते हैं।'));
     onChange && onChange(state);
   }
@@ -578,8 +578,6 @@ async function renderMobile() {
     if (mob1.value.length === 10) {
       if (!validMobile(mob1.value)) mErr.textContent = 'सही 10 अंकों का मोबाइल नंबर डालें (6, 7, 8 या 9 से शुरू)';
       else {
-        const old = acc.state.consumer && acc.state.consumer.oldMobile;
-        if (old && old === mob1.value) dupWarn.append(h('div', { class: 'info warn' }, `⚠️ यह वही नंबर है जो पहले से रिकॉर्ड में दर्ज है (${old})। उपभोक्ता से पक्का करें कि यह नंबर सही और चालू है।`));
         const same = recs.filter(r => r.type === 'mobile' && r.mobile === mob1.value && r.acct !== acc.state.acct);
         if (same.length) dupWarn.append(h('div', { class: 'info warn' }, `⚠️ यह नंबर पहले ${same.length} और खाते (${same.slice(0, 3).map(r => r.acct).join(', ')}) में डाला जा चुका है। उपभोक्ता से पक्का करें।`));
       }
@@ -604,8 +602,6 @@ async function renderMobile() {
     const c = st.consumer;
     const resLabel = STATUS_OPTS.find(o => o[0] === status.value)[1];
     const warns = [];
-    if (status.value === 'collected' && c && c.oldMobile && c.oldMobile === mob1.value)
-      warns.push(`यह नंबर (${mob1.value}) पहले से रिकॉर्ड में दर्ज है। क्या उपभोक्ता ने पक्का किया है कि यही नंबर सही है?`);
     if (!c) warns.push('यह खाता सूची में नहीं है – खाता संख्या फिर से देख लें।');
     if (!await confirmBox('क्या यह जानकारी सही है?', [
       ['खाता', st.acct], ['नाम', c ? c.name : notFoundName.value.trim()], ['गाँव', c && c.village],
@@ -629,7 +625,9 @@ async function renderMobile() {
       'Account No': rec.acct, 'Name (master)': c ? c.name : '', 'Father/Husband (master)': c ? c.father : '',
       'Village (master)': c ? c.village : '', 'SDO (master)': c ? c.sdo : '', 'Old Mobile (master)': c ? c.oldMobile : '',
       'Details Correct?': rec.detailsOk, 'Name (if not in list)': rec.newName, 'Result': rec.result,
-      'New Mobile': rec.mobile, 'Whose Number': rec.owner, 'Remarks': rec.remarks
+      'New Mobile': rec.mobile, 'Whose Number': rec.owner, 'Remarks': rec.remarks,
+      // not shown to the reader: marked for the office to check (possible copying of the old number)
+      'Same as Old Mobile': rec.mobile && c && c.oldMobile && rec.mobile === c.oldMobile ? 'हाँ' : ''
     };
     await recPut(rec);
     toast('✅ सेव हुआ – अगला उपभोक्ता');
@@ -981,7 +979,15 @@ async function renderProgress() {
 }
 
 /* dd/mm/yyyy -> yyyy-mm-dd */
-function isoOf(dmy) { const m = String(dmy || '').match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : ''; }
+function isoOf(dmy) {
+  const v = String(dmy || '');
+  const m = v.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  const d = v.match(/^[A-Z][a-z]{2} ([A-Z][a-z]{2}) (\d{1,2}) (\d{4})/);   // "Thu Dec 03 2026 00:00:00 GMT+0530"
+  if (d) { const mo = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(d[1]) + 1; if (mo) return `${d[3]}-${String(mo).padStart(2, '0')}-${d[2].padStart(2, '0')}`; }
+  return '';
+}
+function dmyOf(v) { const iso = isoOf(v); return iso ? iso.split('-').reverse().join('/') : String(v || ''); }
 
 function prepareReport(d) {
   const cache = {};
@@ -1002,6 +1008,7 @@ function prepareReport(d) {
   const oth = (d.otherList || []).map(([t, acct, by, at, dup, nm, extra]) => entry(t, acct, by, at, dup, '', '', nm, extra));
   const cats = [...new Set(billed.map(b => b.cat).concat(mob.map(x => x.cat)).filter(Boolean))].sort();
   const readers = [...new Set(billed.map(b => b.reader).concat(mob.map(x => x.by), oth.map(x => x.by)))].filter(Boolean).sort();
+  d.billedInfo.reportDate = d.billedInfo.reportDate ? dmyOf(d.billedInfo.reportDate) : '';
   return { d, billed, mob, oth, cats, readers, cutoff: isoOf(d.billedInfo.reportDate) };
 }
 
