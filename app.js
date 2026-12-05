@@ -6,7 +6,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SCRIPT_URL = (CFG.SCRIPT_URL || '').trim();
-const APP_VERSION = '3.6.0';
+const APP_VERSION = '3.6.1';
 const APP_NAME = 'Meter reader kuthond';
 
 /* ====================== small helpers ====================== */
@@ -354,7 +354,7 @@ function chromeIntentUrl() {
   return 'intent://' + location.host + location.pathname + location.search + '#Intent;scheme=https;package=com.android.chrome;end';
 }
 function browserWarning() {
-  if (!inAppBrowser()) return null;
+  if (!inAppBrowser()) return document.createTextNode('');   // nothing to show (append(null) would print "null")
   const btn = h('a', { class: 'btn', href: chromeIntentUrl(), style: 'text-align:center;text-decoration:none;background:#C62828' }, 'Chrome में खोलें');
   return h('div', { class: 'info err', style: 'margin-bottom:12px' },
     h('b', { style: 'min-width:0' }, '⚠️ ऐप किसी दूसरे ऐप के अंदर खुला है।'),
